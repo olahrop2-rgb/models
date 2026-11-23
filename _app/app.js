@@ -3175,7 +3175,7 @@ cv.addEventListener('pointermove', e => {
 cv.addEventListener('pointerup', e => {
   if (e.pointerType === 'touch') { touchUp(e); return; }
   const d = drag; drag = null;
-  if (drawOn) cv.style.cursor = snapTool() ? 'none' : 'default';
+  if (drawOn) cv.style.cursor = toolCur('default');
   if (d && d.press && drawOn) { pressUp(d); return; }
   if (!d || Math.abs(e.clientX - d.x0) > 4 || Math.abs(e.clientY - d.y0) > 4) return;
   // креслення с инструментом: левая — точка, правая — закончить цепочку (габаритный и «без инструмента» — выделение, как обычно)
@@ -4991,7 +4991,7 @@ function drawOverlay() {
   if (preview && !preview.lead) { const g = dimPrims(preview, toScr, k); if (g) h += dimSvg(g, k, { prev: true }); }
   // выноски этого листа и этого вида: автоматические металла и поставленные рукой (тема 60) — и на обычном листе
   if (sheetC) { const vk = viewKey(); mnotes.forEach((n, i) => { if ((n.mk ?? null) === metalCur && n.vk === vk) h += noteSvg(n, toScr, k, false, i); }); }
-  if (tpts.length && drawTool === 'lead' && preview && preview.lead) { const a = toScr(tpts[0]), b = preview.lead; h += `<path d="M${a[0]} ${a[1]}L${b[0]} ${b[1]}" stroke="#7aa7e0" stroke-width="1.5" stroke-dasharray="6 3" fill="none"/>`; }
+  if (tpts.length && (drawTool === 'lead' || drawTool === 'pos' || SYM_TOOLS.includes(drawTool)) && preview && preview.lead) { const a = toScr(tpts[0]), b = preview.lead, sd = b[0] >= a[0] ? 1 : -1; h += `<path d="M${a[0]} ${a[1]}L${b[0]} ${b[1]}h${sd * 14 * k}" stroke="#1f6fe0" stroke-width="1.5" fill="none"/><circle cx="${a[0]}" cy="${a[1]}" r="3" fill="#1f6fe0"/>`; }
   if (metalCur !== null && sheetC) {                        // лист металла: колонка примечаний
     const un = metal && metal.units.find(x => x.u === metalCur);
     if (un && un.marks) for (const m of un.marks[viewKey()] || []) h += holeMarkSvg(m, toScr, k);
@@ -5121,14 +5121,14 @@ function wireOverlay() {
         const di = +bi.split(':')[1], d0 = un.dets && un.dets[di]; if (!d0) return;
         if (e.button === 2) { pushUndo(); un.dets.splice(di, 1); drawOverlay(); return; }
         if (e.button !== 0) return;
-        const r0 = d0.r / drawN, lp0 = d0.lp || [r0 * 0.707 + 4, -(r0 * 0.707 + 4)];
+        detSel = d0; const r0 = d0.r / drawN, lp0 = d0.lp || [r0 * 0.707 + 4, -(r0 * 0.707 + 4)];
         dr = { blk: bi, un, x: e.clientX, y: e.clientY, moved: false, p0: { x: 0, y: 0, lp: lp0.slice(), c: d0.c.slice(), r: d0.r, mx: e.clientX, my: e.clientY } }; return;
       }
       if (bi.startsWith('dv:') || bi.startsWith('dvs:')) {     // выносной элемент: тянуть, уголок — масштаб, правая — удалить
         const di = +bi.split(':')[1], d0 = un.dets && un.dets[di]; if (!d0) return;
         if (e.button === 2) { pushUndo(); un.dets.splice(di, 1); drawOverlay(); return; }
         if (e.button !== 0) return;
-        dr = { blk: bi, cr: e.target.dataset.cr || 'br', un, x: e.clientX, y: e.clientY, moved: false, p0: { x: d0.pos[0], y: d0.pos[1], S: d0.S, R: d0.r / drawN * d0.S } }; return;
+        detSel = d0; dr = { blk: bi, cr: e.target.dataset.cr || 'br', un, x: e.clientX, y: e.clientY, moved: false, p0: { x: d0.pos[0], y: d0.pos[1], S: d0.S, R: d0.r / drawN * d0.S } }; drawOverlay(); return;
       }
       if (bi.startsWith('td:') || bi.startsWith('tn:')) {      // размер / выноска рукой на трубе
         const arr = bi.startsWith('td:') ? un.tdim : un.tnote, it = arr && arr[+bi.slice(3)]; if (!it) return;
@@ -5248,11 +5248,12 @@ function wireOverlay() {
 // инструменты «нажал и потянул» — без прицела по углам
 const PRESS = new Set(['mod', 'fac', 'easy']);
 const snapTool = () => !!drawTool && drawTool !== 'gab' && !PRESS.has(drawTool);
+const toolCur = dflt => !snapTool() ? dflt : (drawTool === 'detail' || drawTool === 'lead' || drawTool === 'pos' || SYM_TOOLS.includes(drawTool)) ? 'crosshair' : 'none';
 function setTool(t) {
   drawTool = t; tpts = []; tAxis = null; chainPrev = null; preview = null; sd = null; cd = null; detT = null; hideHover();
   if ($('dsvg')) $('dsvg').classList.toggle('tooling', !!t);
   if (PRESS.has(t)) mcReset(); else mc = null;
-  cv.style.cursor = snapTool() ? 'none' : '';
+  cv.style.cursor = toolCur('');
   $('st').textContent = t ? L('h_' + t) : '';
   syncPanel(); drawOverlay();
 }
@@ -8936,7 +8937,12 @@ function variantSwitch(i, make) {
 // линии вида берутся один раз и хранятся от середины вида, поэтому блок живёт при сдвиге вида; сменился масштаб листа или
 // модель — берутся заново. Блок тянется, масштаб — за уголок (по ряду), правая кнопка — удалить. Хранится в правках листа.
 const DET_LET = 'АБВГДЕЖИКЛМНПРСТ', DET_T = [0.2, 0.5, 1, 2, 2.5, 4, 5, 10];   // DET_T — «1:N» выносного элемента (0,5 = 2:1)
-const detCache = new WeakMap(); let detT = null, detQ = 0;
+const detCache = new WeakMap(); let detT = null, detQ = 0, detSel = null;   // detSel — выбранный выносной элемент (Delete — удалить)
+window.addEventListener('keydown', e => {
+  if ((e.key !== 'Delete' && e.key !== 'Backspace') || !detSel || !drawOn || !metal || metalCur === null || /INPUT|TEXTAREA|SELECT/.test((e.target && e.target.tagName) || '')) return;
+  const un = metalData().all.find(q => q.u === metalCur), i = un && un.dets ? un.dets.indexOf(detSel) : -1; if (i < 0) { detSel = null; return; }
+  e.preventDefault(); pushUndo(); un.dets.splice(i, 1); detSel = null; drawOverlay();
+});
 const detLabel = (d, n) => { const t = n / d.S; return d.letter + ' (' + (t >= 1 ? '1:' + fmtN(Math.round(t * 100) / 100) : fmtN(Math.round(100 / t) / 100) + ':1') + ')'; };
 function detailLines(un, d, lazy) {
   const n = drawN, vw = metalViews(un), w = vw.find(q => q.v === d.v); if (!w) return null;
@@ -8981,9 +8987,9 @@ function detailSvg(un, o, k, ui) {
         (L.hid ? `<path transform="${tr}" d="${L.hid}" fill="none" stroke="#555555" stroke-width="${f(0.13 / d.S)}" stroke-dasharray="${f(1.6 / d.S)} ${f(0.9 / d.S)}"/>` : '') +
         `<path transform="${tr}" d="${L.vis}" fill="none" stroke="#000000" stroke-width="${f(0.3 / d.S)}" stroke-linecap="round"/></g>`;
     }
-    s += `<circle cx="${f(X)}" cy="${f(Y)}" r="${f(R * k)}" fill="none" stroke="#000000" stroke-width="${f(sw)}"/>` +
+    s += `<circle cx="${f(X)}" cy="${f(Y)}" r="${f(R * k)}" fill="none" stroke="${ui && d === detSel ? '#1f6fe0' : '#000000'}" stroke-width="${f(ui && d === detSel ? 2 : sw)}"/>` +
       `<text x="${f(X)}" y="${f(Y - (R + 2.5) * k)}" font-family="${DFONT}" font-size="${f(5.5 * k)}" fill="#000000" text-anchor="middle">${esc(detLabel(d, n))}</text>`;
-    if (ui) s += `<circle class="bh" data-b="dv:${i}" cx="${f(X)}" cy="${f(Y)}" r="${f(R * k)}" style="fill:none;stroke:transparent;stroke-width:11px;pointer-events:stroke"/><rect class="bh" data-b="dv:${i}" x="${f(X - 14 * k)}" y="${f(Y - (R + 8) * k)}" width="${f(28 * k)}" height="${f(7 * k)}"/>` + grips4(`data-b="dvs:${i}"`, X - R * k, Y - R * k, X + R * k, Y + R * k);
+    if (ui) s += `<circle class="bh" data-b="dv:${i}" cx="${f(X)}" cy="${f(Y)}" r="${f(R * k)}" /><rect class="bh" data-b="dv:${i}" x="${f(X - 14 * k)}" y="${f(Y - (R + 8) * k)}" width="${f(28 * k)}" height="${f(7 * k)}"/>` + grips4(`data-b="dvs:${i}"`, X - R * k, Y - R * k, X + R * k, Y + R * k);
   });
   return s;
 }
