@@ -85,6 +85,11 @@ const ICON = {
   link: sv('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
   flip: sv('<path d="M12 3v18" stroke-dasharray="2 2"/><path d="M9 6L3 18h6zM15 6l6 12h-6z"/>'),
   x: sv('<path d="M6 6l12 12M18 6L6 18"/>'),
+  // нотатки конструктора: листок с загнутым углом и строками
+  note: sv('<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4M8 11h8M8 14.5h8M8 18h5"/>'),
+  prev: sv('<path d="M15 5l-7 7 7 7"/>'),
+  next: sv('<path d="M9 5l7 7-7 7"/>'),
+  list: sv('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2" fill="currentColor"/><circle cx="4.5" cy="12" r="1.2" fill="currentColor"/><circle cx="4.5" cy="18" r="1.2" fill="currentColor"/>'),
   full: sv('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
   unfull: sv('<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>'),
 };
@@ -139,6 +144,7 @@ document.body.insertAdjacentHTML('beforeend', `
   <p>📱 iPhone: «Поділитися» → «На екран „Додому“» — модель відкриватиметься на весь екран, без рядка браузера</p>
   <small>торкніться, щоб закрити</small></div>
 <div id="nfind"><div class="nfr"><input id="nq" type="search" inputmode="numeric" autocomplete="off" placeholder="номер деталі, напр. 225"><button id="nx" class="ic"></button></div><div id="nres"></div></div>
+<div id="nnote"><div class="nnh"><button id="nnPrev" class="ic"></button><span id="nnK"></span><button id="nnNext" class="ic"></button><button id="nnList" class="ic"></button><button id="nnX" class="ic"></button></div><div id="nnCur"></div><div id="nnAll"></div></div><div id="nmarks"></div>
 <div id="pdw"><canvas id="pdc"></canvas><div class="pdh"><div class="pdn"><b></b><small></small></div><button id="pdFlip" class="ic"></button><button id="pdClr" class="ic"></button><button id="pdX" class="ic"></button></div><div class="pdt"></div></div>
 <div id="bar">
   <button id="bShowAll" style="display:none">показати все</button>
@@ -1035,11 +1041,12 @@ function stepSel(i) {
 }
 function paint() {
   if (findHi >= 0 && !(selNode === null && selSet.length === 1 && selSet[0] === findHi && !selMany.length && !selOne.length)) findOff();
+  if (NOTE.on) notePick();
   const on = new Set(selSet);
   parts.forEach((p, i) => {
     for (const m of p.meshes) {
       if (drawOn && m.userData.mat) { if (!m.userData.glass) m.material = on.has(i) ? DRAW_SEL : DRAW_MAT; continue; }
-      if (i === findHi) continue;                          // найденная поиском — свой сплошной цвет (findLook)
+      if (i === findHi || p.noteOn) continue;              // найденная поиском / с заметкой — свой сплошной цвет (findLook, noteLook)
       if (m.userData.led && LED.on) continue;              // горящая лента — своим светом
       m.material.emissive.setHex(on.has(i) ? 0x2b6cb0 : 0x000000);
       m.material.emissiveIntensity = on.has(i) ? 0.45 : 0;
@@ -2053,6 +2060,68 @@ function softWalls(segs, floor, fy, grp) {
   }
   return top;
 }
+// выпуклый многоугольник: оставить часть, где f(p) <= 0 (f — линейная)
+function clipLin(poly, f) {
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], fa = f(a), fb = f(b);
+    if (fa <= 0) out.push(a);
+    if ((fa <= 0) !== (fb <= 0)) { const t = fa / (fa - fb); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); }
+  }
+  return out;
+}
+// высота ската над точкой плана (x, z)
+function roofY(R, q) { return (R.c - R.n.x * q.x - R.n.z * q.z) / R.n.y; }
+// скат над точкой плана: внутри его следа в плане или ближе 60 мм к краю (фронтон стоит ровно по краю ската)
+function roofNear(R, q) {
+  const x = q.x, z = q.z, pl = R.plan; let inside = false, dmin = 1e9;
+  for (let i = 0, j = pl.length - 1; i < pl.length; j = i++) {
+    const [xi, zi] = pl[i], [xj, zj] = pl[j];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
+    const ex = xj - xi, ez = zj - zi, L2 = ex * ex + ez * ez || 1, t = Math.max(0, Math.min(1, ((x - xi) * ex + (z - zi) * ez) / L2));
+    dmin = Math.min(dmin, Math.hypot(x - xi - ex * t, z - zi - ez * t));
+  }
+  return inside || dmin < 60;
+}
+function roofPlanes(segs, cen, fy, grp) {
+  const J = 12, TOL = 30, roofs = [];
+  const touch = (a, b) => a.A.distanceTo(b.A) < J || a.A.distanceTo(b.B) < J || a.B.distanceTo(b.A) < J || a.B.distanceTo(b.B) < J;
+  for (const s of segs) {
+    if (s.hor || s.kind !== 'black') continue;
+    const dd = s.B.clone().sub(s.A); if (Math.hypot(dd.x, dd.z) < 100 || Math.abs(dd.y) < 100) continue;   // косая: и вбок, и вверх
+    const low = s.A.y < s.B.y ? s.A : s.B;
+    for (const h of segs) {
+      if (!h.hor || h.kind !== 'black' || h === s) continue;
+      if (low.distanceTo(h.A) > J && low.distanceTo(h.B) > J) continue;
+      const hd = h.B.clone().sub(h.A); if (hd.length() < 200) continue;
+      const n = hd.normalize().cross(dd.clone().normalize());
+      if (n.length() < 0.3) continue; n.normalize();
+      if (Math.abs(n.y) < 0.05) continue;                   // вертикальная плоскость — стена, не скат
+      const c = n.dot(h.A);
+      if (roofs.some(R => Math.abs(R.n.dot(n)) > 0.995 && Math.abs(R.n.dot(h.A) - R.c) < TOL)) continue;
+      // линии ската: сцепленные концами, обоими концами в плоскости
+      const inP = t => Math.abs(n.dot(t.A) - c) < TOL && Math.abs(n.dot(t.B) - c) < TOL;
+      const comp = [h], seen = new Set([h]);
+      for (let k = 0; k < comp.length; k++) for (const t of segs) if (!seen.has(t) && inP(t) && touch(comp[k], t)) { seen.add(t); comp.push(t); }
+      const u = h.B.clone().sub(h.A).normalize(), v = n.clone().cross(u).normalize(), o = h.A.clone();
+      const pts = []; for (const t of comp) pts.push(t.A, t.B);
+      const hull = hull2(pts.map(p => { const w = p.clone().sub(o); return [w.dot(u), w.dot(v)]; }));
+      if (hull.length < 3) continue;
+      let area = 0; for (let i = 0; i < hull.length; i++) { const a = hull[i], b = hull[(i + 1) % hull.length]; area += a[0] * b[1] - b[0] * a[1]; }
+      if (Math.abs(area) / 2 < 0.2e6) continue;             // меньше 0,2 м² — не скат
+      const P3 = hull.map(hp => o.clone().addScaledVector(u, hp[0]).addScaledVector(v, hp[1]));
+      // лицом в комнату (материал стен виден только с лица — как стены, смотрим изнутри)
+      const inward = n.clone().multiplyScalar(Math.sign(n.dot(new THREE.Vector3(cen.x, fy + 1200, cen.z)) - c) || 1);
+      let q = P3; if (q[1].clone().sub(q[0]).cross(q[2].clone().sub(q[0])).dot(inward) < 0) q = q.slice().reverse();
+      const tri = []; for (let i = 1; i + 1 < q.length; i++) tri.push(q[0], q[i], q[i + 1]);
+      const g = new THREE.BufferGeometry().setFromPoints(tri); g.computeVertexNormals();
+      const m = new THREE.Mesh(g, ROOM_MAT.wall); m.renderOrder = -1; grp.add(m);
+      ROOM.surfs.push({ m, kind: 'wall', n: inward.clone(), p: q[0].clone(), g: grp });
+      roofs.push({ n, c, pts: P3, plan: hull2(P3.map(p => [p.x, p.z])) });
+    }
+  }
+  return roofs;
+}
 // низ и верх проёма — одна рамка: в одном месте стены вертикаль от низа до верха, из кусков (фартук делит её); от низа, а не от пола
 function isFramed(P, mids) {
   return P.verts.some(v => {
@@ -2136,18 +2205,31 @@ function buildRoom() {
     // замер без верхней чёрной / красной линии (другая контора, 19.11, трибуна 002_11) — стены строятся иначе, см. softWalls
     const softLayer = !segs.some(s => s.hor && (s.kind === 'black' || s.kind === 'red' || s.kind === 'green') && Math.min(s.A.y, s.B.y) > fy + 100);
     if (softLayer) { const t = softWalls(segs, floor, fy, grp); if (t !== null) { cyAll = t; gotTop = true; } }
+    // Скаты мансарды (Алексей 30.11, 062_9 гардеробная 2 пов): косая чёрная линия, поднимающаяся от конца горизонтальной
+    // чёрной (верх стенки под скатом), задаёт плоскость ската; форма — оболочка сцепленных линий в этой плоскости (конёк,
+    // изломы стен). Стены под скатом обрезаются им сверху (фронтон — трапецией, раньше — прямоугольник до горизонтальных
+    // линий или ничего). Замер без верхних линий (softWalls) — как был.
+    const roofs = softLayer ? [] : roofPlanes(segs, cen, fy, grp);
+    for (const R of roofs) for (const q of R.pts) pb.expandByPoint(q);
+    ROOM.roofs = (ROOM.roofs || 0) + roofs.length;
     for (const P of planes) {
       if (softLayer) break;
       const us = [...new Set(P.lines.flatMap(l => [Math.round(l.u0), Math.round(l.u1)]))].sort((a, b) => a - b);
       const mid = P.o.clone().addScaledVector(P.d, ((us[0] || 0) + (us[us.length - 1] || 0)) / 2).setY(fy), nIn = cen.clone().setY(fy).sub(mid);
       const perp = new THREE.Vector3(-P.d.z, 0, P.d.x), inward = perp.multiplyScalar(Math.sign(perp.dot(nIn)) || 1);
       const tri = [];
+      // скаты над куском стены ua…ub: высота ската вдоль стены — прямая y = a + b·u
+      const roofsOver = (ua, ub) => roofs.filter(R => roofNear(R, P.o.clone().addScaledVector(P.d, (ua + ub) / 2)))
+        .map(R => { const y = u => roofY(R, P.o.clone().addScaledVector(P.d, u)); const a = y(0); return { a, b: y(1) - a }; });
+      const roofTop = (ua, ub) => { const rs = roofsOver(ua, ub); return rs.length ? Math.max(...rs.map(r => Math.max(r.a + r.b * ua, r.a + r.b * ub))) : null; };
       const quad = (ua, ub, y0, y1) => {
-        const A = P.o.clone().addScaledVector(P.d, ua), B = P.o.clone().addScaledVector(P.d, ub);
-        let q = [A.clone().setY(y0), B.clone().setY(y0), B.clone().setY(y1), A.clone().setY(y1)];
-        if (q[1].clone().sub(q[0]).cross(q[3].clone().sub(q[0])).dot(inward) < 0) q = [q[0], q[3], q[2], q[1]];
-        tri.push(q[0], q[1], q[2], q[0], q[2], q[3]);
-        pb.expandByPoint(A); pb.expandByPoint(B);
+        let poly = [[ua, y0], [ub, y0], [ub, y1], [ua, y1]];
+        for (const r of roofsOver(ua, ub)) poly = clipLin(poly, p => p[1] - (r.a + r.b * p[0]));
+        if (poly.length < 3) return;
+        let q = poly.map(([u, y]) => P.o.clone().addScaledVector(P.d, u).setY(y));
+        if (q[1].clone().sub(q[0]).cross(q[q.length - 1].clone().sub(q[0])).dot(inward) < 0) q = q.reverse();
+        for (let i = 1; i + 1 < q.length; i++) tri.push(q[0], q[i], q[i + 1]);
+        pb.expandByPoint(P.o.clone().addScaledVector(P.d, ua)); pb.expandByPoint(P.o.clone().addScaledVector(P.d, ub));
       };
       // полосы: сначала высота каждой (потолок), полосе без своей линии потолка — высота соседней (030_6: 13 мм у угла между
       // концами потолков 2610 и 2689 — стены там не было, белая полоса на всю высоту)
@@ -2163,6 +2245,8 @@ function buildRoom() {
           const clean = hs.filter(l => l.kind === 'black' && l.y > top - 250 && l.y < top - 5);   // чистовой потолок под черновым
           if (hs[hs.length - 1].kind === 'red' && clean.length) top = clean[clean.length - 1].y;
         }
+        // под скатом стена доходит до ската (обрежет quad), горизонтальные линии ниже — проёмы, если это рамка
+        const rt = roofTop(ua, ub); if (rt !== null && (top === null || rt > top)) top = rt;
         cells.push({ ua, ub, onFloor: cov.some(l => l.floor), onRed: cov.some(l => l.low), hs, top, rawTop });
       }
       cells.forEach((c, k) => {
@@ -3247,7 +3331,7 @@ addEventListener('resize', () => { rend.setSize(innerWidth, innerHeight); layout
 function mode(m) {
   if (drawOn) return;                                       // в кресленні материалы свои, показ не переключается
   curMode = m;
-  for (const p of parts) if (p !== parts[findHi]) for (const x of p.meshes) {
+  for (const p of parts) if (p !== parts[findHi] && !p.noteOn) for (const x of p.meshes) {
     const mt = x.material, b = mt.userData.base || mt;   // стекло остаётся прозрачным и в обычном режиме
     // «линии»: детали не рисуются, но закрывают собой то, что за ними (для светлых скрытых линий);
     // чуть отодвинуты вглубь, чтобы рёбра на их же поверхности считались видимыми
@@ -3280,6 +3364,13 @@ function findOff() {
   if (findHi < 0) return;
   findLook(false); findHi = -1; mode(findPrev);
 }
+// Заметки конструктора (Алексей 30.11): поле «Заметки» детали / сборочной единицы / проекта из Базиса. Кнопка спрятана в
+// окошке «вигляд» (заказчик туда не полезет, монтажнику показать) — пункт есть, только если в выгрузке заметки есть.
+// Включил: модель полупрозрачная, детали с заметками — оранжевые сквозь всё, на них номера; панель — текст заметки,
+// ◀ ▶ по очереди, «список» — все сразу. Касание детали с заметкой — её заметка в панели.
+const NOTE = { on: false, list: [], cur: -1, set: new Set(), prev: 1 };
+const NOTE_MAT = new THREE.MeshBasicMaterial({ color: 0xff7a00, side: THREE.DoubleSide, depthTest: false, depthWrite: false, transparent: true, opacity: 0.85 });
+const NOTE_CUR = new THREE.MeshBasicMaterial({ color: 0xc81e00, side: THREE.DoubleSide, depthTest: false, depthWrite: false, transparent: true, opacity: 1 });   // текущая — темнее и поверх
 function setIcon(id, key) { const b = $(id); if (b) b.innerHTML = ICON[key]; }
 
 // ---------------- окошко выбора рядом с кнопкой ----------------
@@ -3315,6 +3406,7 @@ function modeItems() {
     { icon: 'hw', label: 'фурнітура', on: showF, keep: true, act: () => { showF = !showF; applyVis(); renderTree(); } },
     { icon: 'prof', label: 'профілі', on: showB, keep: true, act: () => { showB = !showB; applyVis(); renderTree(); } },
     { icon: 'lines', label: 'відрізки', on: showL, keep: true, act: () => { showL = !showL; applyVis(); renderTree(); } });
+  if (NOTE.list.length) it.push('-', { icon: 'note', label: 'нотатки (' + NOTE.list.length + ')', on: NOTE.on, act: () => noteSet(!NOTE.on) });
   return it;
 }
 function camItems() {
@@ -3425,7 +3517,7 @@ function wire() {
     b.addEventListener('pointerleave', () => clearTimeout(t));
     b.addEventListener('contextmenu', e => { e.preventDefault(); clearTimeout(t); clearDims(); }); }
   $('bShowAll').onclick = showAll;
-  wireHintFade(); wireFind(); wirePd(); wireFull(); wireLed(); wireRoom();
+  wireHintFade(); wireFind(); wirePd(); wireFull(); wireLed(); wireRoom(); wireNotes();
   // какая это модель и когда выгружена — одной строкой вверху структуры (на экране места не занимает; Алексей 30.10)
   { const t = /^\d{4}-\d\d-\d\d \d\d:\d\d/.test(M.date || '') ? new Date(M.date.replace(' ', 'T') + 'Z') : null;   // выгрузка пишет время по Гринвичу
     const z = n => String(n).padStart(2, '0');
@@ -3761,7 +3853,8 @@ function cutApply(i, r) {
   if (r.kept) { CUT.kept = (CUT.kept || 0) + 1; console.warn('вырез пропущен, деталь', i, Math.round(r.kept[0] / 1e4) / 100, '→', Math.round(r.kept[1] / 1e4) / 100); return; }
   // куски с одним материалом — в один (как было)
   const byMat = new Map();
-  for (const o of r.out) { const mt = (ms[o.k] || ms[0]).material; if (!byMat.has(mt)) byMat.set(mt, []); byMat.get(mt).push(o); }
+  // настоящий материал детали, а не подсветка поиска / заметок (вырез мог прийти, пока она горит)
+  for (const o of r.out) { const m0 = ms[o.k] || ms[0], mt = m0.userData.noteMat || m0.userData.findMat || m0.material; if (!byMat.has(mt)) byMat.set(mt, []); byMat.get(mt).push(o); }
   const old = new Set(ms);
   for (const m of ms) { p.g.remove(m); const k2 = picks.indexOf(m); if (k2 >= 0) picks.splice(k2, 1); }
   const keep = p.meshes.filter(m => !old.has(m)); p.meshes.length = 0; p.meshes.push(...keep);
@@ -3774,6 +3867,8 @@ function cutApply(i, r) {
     g.setAttribute('position', new THREE.BufferAttribute(cat('P'), 3)); g.setAttribute('normal', new THREE.BufferAttribute(cat('N'), 3)); g.setAttribute('uv', new THREE.BufferAttribute(cat('U'), 2));
     g.computeBoundingBox();
     const m = new THREE.Mesh(g, mt); m.userData.idx = i; p.g.add(m); p.meshes.push(m); picks.push(m);
+    if (p.noteOn) { m.userData.noteMat = mt; m.material = NOTE_MAT; m.renderOrder = 19; }
+    else if (i === findHi) { m.userData.findMat = mt; m.material = FIND_MAT; m.renderOrder = 20; }
   }
   for (const m of old) m.geometry.dispose();
   pdHwMemo.delete(i); pdHwEdgeMemo.delete(i);
@@ -4047,7 +4142,7 @@ function ledSample() {
 }
 // ползунок и колесо: готовый свет только умножается, ничего не считается заново
 function ledLive() { if (!LED.on) return; ledEmit(); ledUniforms(); if (LED.simple) ledApply(); need(); }
-function ledSet(on) { if (on) ledPrepare(); LED.on = on; if (!LED.shown) LED.n = 0; ledApply(); }
+function ledSet(on) { if (on && NOTE.on) noteSet(false); if (on) ledPrepare(); LED.on = on; if (!LED.shown) LED.n = 0; ledApply(); }
 // цветовое колесо RGB-ленты: кольцо над кнопкой, тянешь — меняется цвет свечения
 function ledWheel() {
   const c = document.createElement('canvas'); c.id = 'ledW'; c.width = c.height = 240; c.style.cssText = 'display:none;position:fixed;width:120px;height:120px;z-index:30;cursor:pointer;touch-action:none';
@@ -4183,6 +4278,7 @@ function placeFind() {
   if (TOUCH) b.style.right = (16 + s.r + $('vcube').offsetWidth) + 'px';
 }
 function goPart(i) {
+  if (NOTE.on) noteSet(false);                              // поиск — свой оранжевый, с подсветкой заметок не смешивать
   const p = parts[i];
   if (hideFac && p.isDoor) { hideFac = false; setOn('bFac', false); applyVis(); }
   if (!effVisible(p)) showAll();
@@ -4226,6 +4322,139 @@ function wireFind() {
   };
   q.addEventListener('input', () => { clearTimeout(t); res.replaceChildren(); t = setTimeout(run, 700); });
   q.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { clearTimeout(t); run(); } else if (e.key === 'Escape') close(); });
+}
+
+// ---------------- заметки конструктора (Алексей 30.11) ----------------
+// Список: заметка проекта («загальне по замовленню»), заметки сборочных единиц и блоков, заметки деталей. Одинаковый текст
+// на одном и том же наборе деталей — один раз (блок-деталь бывает и узлом, и объектом).
+function noteBuild() {
+  const L = [], seen = new Set();
+  const add = (text, idx, title, kind, ref) => {
+    const key = text + '|' + idx.join(',');
+    if (seen.has(key)) return; seen.add(key);
+    L.push({ text, idx, title, kind, ref });
+  };
+  if (M.mnote) L.push({ text: M.mnote, idx: [], title: 'загальне по замовленню', kind: 'm' });
+  const nn = M.nnote || {};
+  for (const k in nn) {
+    const id = +k, idx = partsUnder(id); if (!idx.length) continue;
+    add(nn[k], idx, (M.names[id] || '(без назви)') + (M.ndes && M.ndes[id] ? ' · № ' + M.ndes[id] : ''), 'n', id);
+  }
+  parts.forEach((p, i) => { const t = M.objs[i] && M.objs[i].nt; if (t) add(t, [i], (p.n || '(без назви)') + (p.d ? ' · № ' + p.d : ''), 'p', i); });
+  NOTE.list = L;
+}
+function noteLook(on) {
+  NOTE.set.forEach(i => {
+    const p = parts[i]; if (!p) return;
+    p.noteOn = on;
+    for (const x of p.meshes) {
+      if (on) { if (!x.userData.noteMat) x.userData.noteMat = x.material; x.material = NOTE_MAT; x.renderOrder = 19; }
+      else if (x.userData.noteMat) { x.material = x.userData.noteMat; delete x.userData.noteMat; x.renderOrder = 0; }
+    }
+  });
+}
+function noteSet(on) {
+  if (on === NOTE.on || (on && drawOn)) return;
+  if (on) {
+    findOff(); if (LED.on) { ledSet(false); setOn('bLed', false); }
+    NOTE.prev = curMode; NOTE.on = true; NOTE.cur = -1; NOTE.all = !TOUCH;
+    NOTE.set = new Set(); for (const n of NOTE.list) for (const i of n.idx) NOTE.set.add(i);
+    noteLook(true); mode(2);
+    $('nnote').classList.add('show'); noteRender();
+  } else {
+    NOTE.on = false; noteLook(false); mode(NOTE.prev);
+    $('nnote').classList.remove('show'); $('nmarks').replaceChildren();
+  }
+  need();
+}
+// перейти к заметке k: её детали видны, выделены, камера подлетает с обстановкой вокруг (как поиск)
+function noteGo(k) {
+  const n = NOTE.list[k]; if (!n) return;
+  NOTE.cur = k;
+  if (n.idx.length) {
+    if (hideFac && n.idx.some(i => parts[i].isDoor)) { hideFac = false; setOn('bFac', false); applyVis(); }
+    if (n.idx.some(i => !effVisible(parts[i]))) showAll();
+    NOTE.going = true;
+    if (n.kind === 'n') selectNode(n.ref); else selectPart(n.idx[0], -1);
+    NOTE.going = false;
+    const b = new THREE.Box3(); for (const i of n.idx) b.expandByObject(parts[i].g);
+    const sz = b.getSize(V3()); b.expandByScalar(Math.max(250, Math.max(sz.x, sz.y, sz.z) * 0.35));
+    fitBox(b);
+  }
+  noteRender();
+}
+// касание / щелчок по детали при включённых заметках: её заметка (самая узкая — деталь раньше блока) в панели
+function notePick() {
+  if (NOTE.going || !selSet.length) return;
+  let best = -1, bn = 1e9;
+  NOTE.list.forEach((n, k) => {
+    if (!n.idx.length) return;
+    const hit = selNode !== null ? (n.kind === 'n' && n.ref === selNode) : n.idx.includes(selSet[0]);
+    if (hit && n.idx.length < bn) { best = k; bn = n.idx.length; }
+  });
+  if (best >= 0 && best !== NOTE.cur) { NOTE.cur = best; noteRender(); }
+}
+function noteRender() {
+  const L = NOTE.list, k = NOTE.cur, cur = $('nnCur'), all = $('nnAll');
+  $('nnK').textContent = k >= 0 ? (k + 1) + ' / ' + L.length : 'нотатки: ' + L.length;
+  const row = (n, j) => {
+    const r = document.createElement('div'); r.className = 'nnr' + (j === k ? ' on' : '');
+    r.innerHTML = '<i></i><div><p></p><span></span></div>';
+    r.children[0].textContent = j + 1; r.querySelector('p').textContent = n.text; r.querySelector('span').textContent = n.title;
+    r.onclick = e => { e.stopPropagation(); noteGo(j); };
+    return r;
+  };
+  cur.replaceChildren(); all.replaceChildren();
+  if (k >= 0 && !NOTE.all) cur.appendChild(row(L[k], k));
+  else if (k < 0 && !NOTE.all) { const m = document.createElement('div'); m.className = 'nmsg'; m.textContent = '▶ — до першої нотатки, ☰ — список'; cur.appendChild(m); }
+  if (NOTE.all) L.forEach((n, j) => all.appendChild(row(n, j)));
+  setOn('nnList', NOTE.all);
+  const curSet = new Set(k >= 0 ? L[k].idx : []);
+  NOTE.set.forEach(i => { for (const x of parts[i].meshes) if (x.userData.noteMat) { const c = curSet.has(i); x.material = c ? NOTE_CUR : NOTE_MAT; x.renderOrder = c ? 21 : 19; } });
+  notePlace(); noteMarks(); need();
+  if (NOTE.all && k >= 0) { const r = all.children[k]; if (r) r.scrollIntoView({ block: 'nearest' }); }
+}
+// компьютер — вверху слева; телефон — внизу над значками (вверху карточка детали)
+function notePlace() {
+  const b = $('nnote'), s = safe();
+  b.style.left = (10 + s.l) + 'px';
+  if (TOUCH) { b.style.right = (10 + s.r) + 'px'; b.style.top = 'auto'; b.style.bottom = (innerHeight - barTop() + 8) + 'px'; }
+  else { b.style.top = (12 + s.t) + 'px'; b.style.bottom = 'auto'; }
+}
+// номера заметок на модели — кружок в середине её деталей; касание — к этой заметке
+function noteMarks() {
+  const box = $('nmarks'); if (!NOTE.on) { box.replaceChildren(); return; }
+  if (box.children.length !== NOTE.list.length) {
+    box.replaceChildren();
+    NOTE.list.forEach((n, j) => {
+      const m = document.createElement('button'); m.className = 'nmk'; m.textContent = j + 1; m.title = n.text;
+      m.addEventListener('pointerdown', e => e.stopPropagation());
+      m.onclick = e => { e.stopPropagation(); noteGo(j); };
+      box.appendChild(m);
+    });
+  }
+  const b = new THREE.Box3(), c = V3();
+  NOTE.list.forEach((n, j) => {
+    const m = box.children[j];
+    if (!n.idx.length || !n.idx.some(i => effVisible(parts[i]))) { m.style.display = 'none'; return; }
+    b.makeEmpty(); for (const i of n.idx) b.expandByObject(parts[i].g);
+    b.getCenter(c).project(cam);
+    if (c.z > 1 || c.z < -1) { m.style.display = 'none'; return; }
+    m.style.display = ''; m.classList.toggle('on', j === NOTE.cur);
+    m.style.left = ((c.x + 1) / 2 * innerWidth) + 'px'; m.style.top = ((1 - c.y) / 2 * innerHeight) + 'px';
+  });
+}
+function wireNotes() {
+  noteBuild();
+  $('nnPrev').innerHTML = ICON.prev; $('nnNext').innerHTML = ICON.next; $('nnList').innerHTML = ICON.list; $('nnX').innerHTML = ICON.x;
+  $('nnPrev').title = 'попередня'; $('nnNext').title = 'наступна'; $('nnList').title = 'список усіх'; $('nnX').title = 'сховати нотатки';
+  const N = () => NOTE.list.length;
+  $('nnPrev').onclick = e => { e.stopPropagation(); noteGo(NOTE.cur <= 0 ? N() - 1 : NOTE.cur - 1); };
+  $('nnNext').onclick = e => { e.stopPropagation(); noteGo(NOTE.cur < 0 || NOTE.cur >= N() - 1 ? 0 : NOTE.cur + 1); };
+  $('nnList').onclick = e => { e.stopPropagation(); NOTE.all = !NOTE.all; noteRender(); };
+  $('nnX').onclick = e => { e.stopPropagation(); noteSet(false); };
+  $('nnote').addEventListener('pointerdown', e => e.stopPropagation());
+  addEventListener('resize', () => { if (NOTE.on) notePlace(); });
 }
 
 // ---------------- чертёж детали во весь экран (монтажники 30.10, ТЗ 4.3) ----------------
@@ -4798,7 +5027,7 @@ function dimHere(dm, any) {
 
 function setDraw(on) {
   if (on === drawOn) return;
-  if (on) { closePop(); findOff(); mode(1); if (ruler) stopRuler(); }
+  if (on) { closePop(); findOff(); if (NOTE.on) noteSet(false); mode(1); if (ruler) stopRuler(); }
   else metalOff();                                          // из листа металла — вернуть спрятанное
   if (on && LED.on) ledSet(false);
   drawOn = on;
@@ -9963,6 +10192,7 @@ function loop() {
   dirty = false;
   rend.render(scene, cam);
   if (drawOn) thumbTick();
+  if (NOTE.on) noteMarks();
 }
 (window.__MODEL ? Promise.resolve(window.__MODEL)
   : fetch('./model.json?v=' + Date.now(), { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('файл моделі не знайдено (' + r.status + ')'); return r.json(); }))
