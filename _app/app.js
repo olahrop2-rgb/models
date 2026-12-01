@@ -2187,7 +2187,8 @@ function buildRoom() {
       if (!(s.kind === 'black' || s.kind === 'yellow') || Math.abs(s.B.y - s.A.y) < 10) continue;   // фартук делит вертикаль рамки окна на куски (059)
       for (const P of planes) {
         if (offOf(P, s.A) > 40 || offOf(P, s.B) > 40) continue;
-        P.verts.push({ u: (s.A.clone().setY(0).sub(P.o).dot(P.d) + s.B.clone().setY(0).sub(P.o).dot(P.d)) / 2, y0: Math.min(s.A.y, s.B.y), y1: Math.max(s.A.y, s.B.y) });
+        const uA = s.A.clone().setY(0).sub(P.o).dot(P.d), uB = s.B.clone().setY(0).sub(P.o).dot(P.d);
+        P.verts.push({ u: (uA + uB) / 2, y0: Math.min(s.A.y, s.B.y), y1: Math.max(s.A.y, s.B.y), st: Math.abs(uA - uB) < 30 });
       }
     }
     for (const s of segs) {
@@ -2262,7 +2263,13 @@ function buildRoom() {
         if (midsRaw.length >= 2 && mids.length < 2 && isFramed(P, midsRaw)) { mids = midsRaw; top = c.rawTop; }
         // окно — только настоящая рамка: низ и верх соединены хотя бы одной вертикалью в плоскости стены (Алексей 30.10)
         const framed = mids.length >= 2 && isFramed(P, mids);
-        if (c.onFloor) {
+        // окно до потолка / ската (Алексей 01.12, 062_10 — окно во фронтоне): верхней линии нет, есть низ и от ОБОИХ его концов
+        // вверх стоячие вертикали (не косые) — вырез от низа до верха стены
+        const lo = mids.length === 1 ? mids[0] : null;
+        const upAt = u => P.verts.some(v => v.st && Math.abs(v.u - u) < 40 && Math.abs(v.y0 - lo.y) < 30 && v.y1 - lo.y > 300);
+        const openTop = !framed && lo && lo.y > fy + 150 && upAt(lo.u0) && upAt(lo.u1);   // низкая черта (037_1: 39 мм) — не подоконник
+        if (c.onFloor && openTop) { quad(ua, ub, fy, lo.y); P.wins.push({ ua, ub, y0: lo.y, y1: top, open: true }); }
+        else if (c.onFloor) {
           if (framed) { quad(ua, ub, fy, mids[0].y); quad(ua, ub, mids[1].y, top); P.wins.push({ ua, ub, y0: mids[0].y, y1: mids[1].y }); }   // окно
           else quad(ua, ub, fy, top);
         } else if (mids.length) quad(ua, ub, mids[0].y, top);                                     // над проёмом двери
@@ -2299,6 +2306,7 @@ function buildRoom() {
           ROOM.surfs.push({ m: mq, kind: 'wall', n, p: q[0].clone(), g: grp });
         };
         rv([at(w.ua, 0, w.y0), at(w.ub, 0, w.y0), at(w.ub, D, w.y0), at(w.ua, D, w.y0)], new THREE.Vector3(0, 1, 0));    // низ (подоконник)
+        if (w.open) continue;   // окно до потолка / ската: только подоконник (верх — сам скат, бок по плоской высоте вылез бы за него)
         rv([at(w.ua, 0, w.y1), at(w.ub, 0, w.y1), at(w.ub, D, w.y1), at(w.ua, D, w.y1)], new THREE.Vector3(0, -1, 0));   // верх
         for (const [ue, sgn] of [[w.ua, 1], [w.ub, -1]]) {
           if (!deep.some(x => Math.abs(x.u - ue) < 40)) continue;                                                       // бок — только с линией
@@ -2315,15 +2323,21 @@ function buildRoom() {
         const along = side === 'x0' || side === 'x1' ? Math.abs(P.d.z) > 0.99 : Math.abs(P.d.x) > 0.99;
         if (!along) return false;
         const c = side === 'x0' ? x0 : side === 'x1' ? x1 : side === 'z0' ? z0 : z1, v = side[0] === 'x' ? P.o.x : P.o.z;
-        return Math.abs(v - c) < 120;
+        return Math.abs(v - c) < 200;   // линия пола заходит в проём двери на глубину откоса (062_10: 139 мм) — стена всё равно есть
       });
       const open = { x0: !walled('x0'), x1: !walled('x1'), z0: !walled('z0'), z1: !walled('z1') };
       // Пол не уже мебели (Алексей 19.11, трибуна 002_11: линии пола замера — узкая полоска 400 мм, трибуна вылезала за край):
       // где стены нет, пол идёт за мебель ещё на полметра и там тает; вдоль стены — до стены, как было
-      const MARG = 500, fb = new THREE.Box3(), inv = root.matrixWorld.clone().invert(), bb = new THREE.Box3(), mm = new THREE.Matrix4();
+      // матрица модели — обновить ДО обратной: иначе обратная от старой (без центровки) и мебель «съезжала» на полмодели —
+      // пол уходил в одну сторону в полтора раза дальше (Алексей 01.12, 062_10: пол до x 2699 при стене на 0)
       root.updateMatrixWorld(true);
+      const MARG = 500, fb = new THREE.Box3(), inv = root.matrixWorld.clone().invert(), bb = new THREE.Box3(), mm = new THREE.Matrix4();
       for (const p of parts) {
         if (p.isL || !p.meshes) continue;
+        // слои помещения (коммуникации: розетки, трубы, подрозетники) — не мебель: на 030_6 «Объект_1» в 6 м от комнаты тянул пол
+        // (страницы до 21.11 без списка слоёв помещения — по имени «коммуникации»)
+        const topNm = p.h && p.h.length ? M.names[p.h[p.h.length - 1]] || '' : '';
+        if (isRoomL(topNm) || (!M.rooml && /ком+ун[иі]к/i.test(topNm))) continue;
         for (const m of p.meshes) { const g = m.geometry; if (!g.boundingBox) g.computeBoundingBox(); fb.union(bb.copy(g.boundingBox).applyMatrix4(mm.multiplyMatrices(inv, m.matrixWorld))); }
       }
       const ext = { x0: false, x1: false, z0: false, z1: false };
