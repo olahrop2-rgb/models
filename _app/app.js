@@ -3903,16 +3903,56 @@ function kelvinColor(K) {
   const k = K / 100, r = k <= 66 ? 255 : 329.7 * Math.pow(k - 60, -0.1332), g = k <= 66 ? 99.47 * Math.log(k) - 161.1 : 288.1 * Math.pow(k - 60, -0.0755), b = k >= 66 ? 255 : k <= 19 ? 0 : 138.5 * Math.log(k - 10) - 305;
   const c = v => Math.max(0, Math.min(255, v)) / 255; return new THREE.Color().setRGB(c(r), c(g), c(b), THREE.SRGBColorSpace);
 }
+// цветная лента — словом в названии материала: Red / Green / Blue (Алексей 01.12); «RGB» — по-прежнему колесо
+const LED_NAMED = { red: [255, 40, 25], green: [40, 255, 70], blue: [45, 95, 255] };
 function ledKind(name) {
-  const K = /(\d{4})\s*(?:-\s*\d{4}\s*)?[kк]/i.exec(name);
-  return { cob: /\bcob\b|neon/i.test(name), rgb: /rgb/i.test(name), col: kelvinColor(K ? +K[1] : 4000) };
+  const K = /(\d{4})\s*(?:-\s*\d{4}\s*)?[kк]/i.exec(name), w = /(?:^|[^a-z])(red|green|blue)(?![a-z])/i.exec(name);
+  const col = w ? new THREE.Color().setRGB(...LED_NAMED[w[1].toLowerCase()].map(v => v / 255), THREE.SRGBColorSpace) : kelvinColor(K ? +K[1] : 4000);
+  return { cob: /\bcob\b|neon/i.test(name), rgb: !w && /rgb/i.test(name), col };
+}
+// лента по материалу — тот же признак, что у расчёта трансформаторов: LED / Neon / COB + ватты + вольты в имени. Так находится и
+// гибкая лента телом по траектории без блока «Led лента» (барная стойка River Padel 002_1, Алексей 01.12)
+const ledMatName = p => M.mnames && M.objs[p.i] && M.objs[p.i].mn !== undefined ? String(M.mnames[M.objs[p.i].mn]) : '';
+const ledByMat = nm => /LED|Neon|COB/i.test(nm) && /\d\s*(?:W|Вт)(?![A-Za-zА-Яа-я])/i.test(nm) && /\d\s*(?:V|В)(?![A-Za-zА-Яа-я])/i.test(nm);
+// изогнутая лента: куски по кубикам 60 мм, у каждого своё направление света и вдоль; прямая — null (как было)
+function ledChunks(pos) {
+  const A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), tris = [];
+  let big = 0;
+  for (let i = 0; i + 2 < pos.count; i += 3) {
+    A.fromBufferAttribute(pos, i); B.fromBufferAttribute(pos, i + 1); C.fromBufferAttribute(pos, i + 2);
+    const nr = new THREE.Vector3().crossVectors(e1.subVectors(B, A), e2.subVectors(C, A)), ar = nr.length() / 2; if (ar < 1e-6) continue;
+    let top = 0, dir = null; for (const [P, Q] of [[A, B], [B, C], [C, A]]) { const l = P.distanceTo(Q); if (l > top) { top = l; dir = Q.clone().sub(P).normalize(); } }
+    const wd = 2 * ar / top;   // ширина грани поперёк длинного ребра: лицо ленты широкое, бок узкий — по площади нельзя, дуги мелко нарезаны
+    tris.push({ i, ar, wd, n: nr.normalize(), dir, c: A.clone().add(B).add(C).divideScalar(3) }); big = Math.max(big, wd);
+  }
+  // лицо ленты: прямая — все его грани смотрят в одну сторону или идут вдоль одной линии
+  const face = tris.filter(t => t.wd >= big * 0.6), n0 = face.length ? face[0].n : null, d0 = face.length ? face[0].dir : null;
+  if (!n0 || face.every(t => Math.abs(t.n.dot(n0)) > 0.99) || face.every(t => Math.abs(t.dir.dot(d0)) > 0.996)) return null;
+  const cells = new Map(), S = 60;
+  for (const t of tris) { const k = Math.floor(t.c.x / S) + ',' + Math.floor(t.c.y / S) + ',' + Math.floor(t.c.z / S); (cells.get(k) || cells.set(k, []).get(k)).push(t); }
+  const out = [];
+  for (const ts of cells.values()) {
+    const ref = ts.reduce((a, t) => t.wd > a.wd ? t : a), n = new THREE.Vector3(), ctr = new THREE.Vector3(); let w = 0;
+    for (const t of ts) { if (Math.abs(t.n.dot(ref.n)) > 0.8) n.addScaledVector(t.n, t.ar * Math.sign(t.n.dot(ref.n))); ctr.addScaledVector(t.c, t.ar); w += t.ar; }
+    if (n.lengthSq() < 1e-9 || !w) continue; n.normalize(); ctr.divideScalar(w);
+    const lt = ts.reduce((a, t) => Math.abs(t.dir.dot(n)) < 0.3 && (!a || t.ar > a.ar) ? t : a, null); if (!lt) continue;
+    const dir = lt.dir.clone().addScaledVector(n, -lt.dir.dot(n)).normalize();
+    let lo = 1e9, hi = -1e9; for (const t of ts) for (let k = 0; k < 3; k++) { const s = A.fromBufferAttribute(pos, t.i + k).sub(ctr).dot(dir); lo = Math.min(lo, s); hi = Math.max(hi, s); }
+    if (hi - lo > 0.5) out.push({ ctr, n, dir, lo, hi });
+  }
+  return out.length ? out : null;
 }
 function ledFind() {
   const ids = new Set(Object.keys(M.nft || {}).filter(k => /led\s*лент/i.test(String(M.nft[k]))).map(Number)), out = [];
-  if (!ids.size) return out;
-  for (const p of parts) {
-    if (!p.h.some(id => ids.has(id)) || !p.meshes.length) continue;
+  const isLed = p => p.meshes.length && (p.h.some(id => ids.has(id)) || ledByMat(ledMatName(p)));
+  const tapes = new Set(parts.filter(isLed));
+  for (const p of tapes) {
     const pos = p.meshes[0].geometry.attributes.position;
+    // светильник — соседи ленты по её сборке (профиль, линза): по блоку «Led лента» — его владелец, по материалу — свой блок
+    const bi = p.h.findIndex(id => ids.has(id)), up = bi >= 0 ? p.h[bi + 1] : p.h[0];
+    const fix0 = up === undefined ? [] : parts.filter(q => q !== p && !tapes.has(q) && q.h.includes(up)), fixL = fix0.length <= 6 ? fix0 : [];
+    const nm = ledMatName(p), kind = ledKind(nm), ch = ledChunks(pos);
+    if (ch) { for (const c of ch) out.push({ p, ...c, len: c.hi - c.lo, chunk: true, fix: fixL, name: nm, ...kind }); continue; }
     let best = 0, n = null, dir = null, top = 0;
     const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), nr = new THREE.Vector3();
     for (let i = 0; i + 2 < pos.count; i += 3) {
@@ -3924,10 +3964,7 @@ function ledFind() {
     if (!n || !dir) continue;
     const box = rawBox(p), ctr = box.getCenter(new THREE.Vector3()); let lo = 1e9, hi = -1e9;
     for (let i = 0; i < pos.count; i++) { const s = a.fromBufferAttribute(pos, i).sub(ctr).dot(dir); lo = Math.min(lo, s); hi = Math.max(hi, s); }
-    // светильник — соседи ленты по её сборке (профиль, линза): тени не бросают, линза светится
-    const up = p.h[p.h.findIndex(id => ids.has(id)) + 1], fix = up === undefined ? [] : parts.filter(q => q !== p && q.h.includes(up));
-    const nm = M.mnames && M.objs[p.i].mn !== undefined ? String(M.mnames[M.objs[p.i].mn]) : '';
-    out.push({ p, ctr, n, dir, lo, hi, len: hi - lo, fix: fix.length <= 6 ? fix : [], name: nm, ...ledKind(nm) });
+    out.push({ p, ctr, n, dir, lo, hi, len: hi - lo, fix: fixL, name: nm, ...kind });
   }
   return out;
 }
@@ -3942,7 +3979,17 @@ function ledFacing(s) {
   // есть линза в светильнике — свет выходит через неё, без догадок. Без этого лента в профиле без соседей рядом
   // (GOLA под верхним модулем у Володимира 23.11) светила как попало: из двух одинаковых лент одна вниз, другая вверх в шкаф
   const lens = s.fix.filter(q => rawBox(q) && (q.meshes.some(m => m.material.transparent) || /линз/i.test(String(q.n))));
-  if (lens.length) {
+  // кусок изогнутой ленты: линза и светильник — только их точки возле этого куска (у гнутого профиля центр коробки далеко в стороне)
+  const nearPts = qs => { const out = [], v = new THREE.Vector3(), side = s.n.clone().cross(s.dir).normalize();
+    for (const q of qs) for (const m of q.meshes) { const P = m.geometry.attributes.position;
+      for (let i = 0; i < P.count; i++) { s.p.g.worldToLocal(q.g.localToWorld(v.fromBufferAttribute(P, i))); const r = v.clone().sub(s.ctr), a = r.dot(s.dir);
+        if (a >= s.lo - 5 && a <= s.hi + 5 && Math.abs(r.dot(side)) < 40 && Math.abs(r.dot(s.n)) < 60) out.push(r); } }
+    return out; };
+  if (s.chunk) {
+    const lp = nearPts(lens);
+    if (lp.length) { const m = lp.reduce((a, r) => a + r.dot(s.n), 0) / lp.length; if (Math.abs(m) > 0.3) { if (m < 0) s.n.negate(); } else { const up = near(1), dn = near(-1); if (up < dn) s.n.negate(); } }
+    else { const up = near(1), dn = near(-1); if (up < dn) s.n.negate(); }
+  } else if (lens.length) {
     const lc = new THREE.Vector3();
     for (const q of lens) lc.add(s.p.g.worldToLocal(q.g.localToWorld(rawBox(q).getCenter(new THREE.Vector3()))));
     lc.divideScalar(lens.length);
@@ -3967,7 +4014,8 @@ function ledFacing(s) {
   // свет выходит за светильником: сразу за самой дальней его точкой по направлению света
   s.out = 12;
   const v = new THREE.Vector3();
-  for (const q of s.fix) if (!q.isF) for (const m of q.meshes) { const P = m.geometry.attributes.position; for (let i = 0; i < P.count; i++) s.out = Math.max(s.out, v.fromBufferAttribute(P, i).sub(s.ctr).dot(s.n) + 6); }
+  if (s.chunk) { for (const r of nearPts(s.fix.filter(q => !q.isF))) s.out = Math.max(s.out, r.dot(s.n) + 6); }
+  else for (const q of s.fix) if (!q.isF) for (const m of q.meshes) { const P = m.geometry.attributes.position; for (let i = 0; i < P.count; i++) s.out = Math.max(s.out, v.fromBufferAttribute(P, i).sub(s.ctr).dot(s.n) + 6); }
 }
 function ledGlowTex() {
   const c = document.createElement('canvas'); c.width = 16; c.height = 128; const x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 0, 128);
@@ -3983,7 +4031,7 @@ function ledPrepare() {
   if (LED.simple) {
     const tex = ledGlowTex();
     for (const s of LED.strips) {
-      const g = new THREE.Mesh(new THREE.PlaneGeometry(s.len + 120, 300), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0, side: THREE.DoubleSide }));
+      const g = new THREE.Mesh(new THREE.PlaneGeometry(s.len + (s.chunk ? 10 : 120), 300), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0, side: THREE.DoubleSide }));
       const X = s.dir.clone(), Z = s.n.clone(), Y = Z.clone().cross(X);
       g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, Z));
       g.position.copy(s.ctr).addScaledVector(X, (s.lo + s.hi) / 2).addScaledVector(Z, 1.5); g.visible = false; g.raycast = () => {}; s.p.g.add(g); s.glow = g;
