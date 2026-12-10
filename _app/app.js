@@ -5006,7 +5006,8 @@ function hodRender() {
     r.innerHTML = '<i></i><div><p></p></div>';
     r.children[0].textContent = j + 1; r.children[0].style.background = n.red ? '#d61f1f' : '#e0a800';
     r.querySelector('p').textContent = n.text;
-    r.onclick = e => { e.stopPropagation(); hodGo(j); };
+    // телефон: выбрал строку — список сворачивается до неё одной, модель видна; дальше стрелками, список — кнопкой (Алексей 10.12)
+    r.onclick = e => { e.stopPropagation(); if (TOUCH && HOD.all) HOD.all = false; hodGo(j); };
     return r;
   };
   cur.replaceChildren(); all.replaceChildren();
@@ -5020,7 +5021,7 @@ function hodRender() {
     '; сусідні двері в одному ряду між собою — ' + s.coplanar + ' пар; очевидне (у межах однієї шафи — ' + s.sameCab +
     ', з внутрішніми шухлядами — ' + s.innerY + ')' +
     '. Техніка без анімації не відчиняється — її власні двері не перевіряються. Стіни не перевіряються.' : '';
-  all.appendChild(f);
+  if (HOD.all || k < 0) all.appendChild(f);   // подвал со счётом — только при списке
   setOn('hnList', HOD.all);
   const b = $('hnote'), sf = safe();
   b.style.left = (10 + sf.l) + 'px';
