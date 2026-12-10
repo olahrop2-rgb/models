@@ -87,6 +87,8 @@ const ICON = {
   x: sv('<path d="M6 6l12 12M18 6L6 18"/>'),
   // нотатки конструктора: листок с загнутым углом и строками
   note: sv('<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4M8 11h8M8 14.5h8M8 18h5"/>'),
+  // перевірка відкривання: дверцята з дугою ходу і знаком оклику
+  hod: sv('<path d="M4 3v18M4 3l8 3v15l-8 0"/><path d="M14 5a12 12 0 0 1 6 9" stroke-dasharray="2 2"/><path d="M19 17v1.5M19 21v.2"/>'),
   prev: sv('<path d="M15 5l-7 7 7 7"/>'),
   next: sv('<path d="M9 5l7 7-7 7"/>'),
   list: sv('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2" fill="currentColor"/><circle cx="4.5" cy="12" r="1.2" fill="currentColor"/><circle cx="4.5" cy="18" r="1.2" fill="currentColor"/>'),
@@ -145,6 +147,7 @@ document.body.insertAdjacentHTML('beforeend', `
   <small>торкніться, щоб закрити</small></div>
 <div id="nfind"><div class="nfr"><input id="nq" type="search" inputmode="numeric" autocomplete="off" placeholder="номер деталі, напр. 225"><button id="nx" class="ic"></button></div><div id="nres"></div></div>
 <div id="nnote"><div class="nnh"><button id="nnPrev" class="ic"></button><span id="nnK"></span><button id="nnNext" class="ic"></button><button id="nnList" class="ic"></button><button id="nnX" class="ic"></button></div><div id="nnCur"></div><div id="nnAll"></div></div><div id="nmarks"></div>
+<div id="hnote"><div class="nnh"><button id="hnPrev" class="ic"></button><span id="hnK"></span><button id="hnNext" class="ic"></button><button id="hnList" class="ic"></button><button id="hnX" class="ic"></button></div><div id="hnCur"></div><div id="hnAll"></div></div>
 <div id="pdw"><canvas id="pdc"></canvas><div class="pdh"><div class="pdn"><b></b><small></small></div><button id="pdFlip" class="ic"></button><button id="pdClr" class="ic"></button><button id="pdX" class="ic"></button></div><div class="pdt"></div></div>
 <div id="bar">
   <button id="bShowAll" style="display:none">показати все</button>
@@ -1076,6 +1079,9 @@ function paint() {
     (url ? '<button class="url">' + ICON.link + '<span>сайт</span></button>' : '') + '</div>';
   d.children[0].textContent = title || '(без назви)';
   d.children[1].textContent = sub || '';
+  // материал детали одной строкой: «ДСП 18 мм · Кроношпан K003 PW Дуб Крафт золотой» + краска (Алексей 10.12: менеджеры
+  // спрашивают «это ДСП или МДФ, какой цвет», а в карточке не было ничего)
+  if (one >= 0) { const t = matLine(one); if (t) { const el = document.createElement('div'); el.className = 'mt'; el.textContent = t; d.insertBefore(el, d.children[2]); } }
   // облицована по пласти (сэндвич, сращивание): толщина по слоям и их материалы (выгрузка с 30.10, od.ly снизу вверх)
   const ly = one >= 0 && M.objs[one].ly;
   if (ly && ly.length > 1) {
@@ -1112,6 +1118,33 @@ function paint() {
   const bp = d.querySelector('.cbtn .pd'); if (bp) bp.onclick = e => { e.stopPropagation(); pdOpen(one); };
   const bu = d.querySelector('.cbtn .url'); if (bu) bu.onclick = e => { e.stopPropagation(); window.open(url, '_blank', 'noopener'); };
   need(); gabShow(); if (!drawOn) placeTools();
+}
+// вид материала: класс из базы (выгрузка с 10.12, M.mcl); у плит («листовые») ДСП / МДФ / ДВП — по имени, как торцы в выгрузке;
+// старая выгрузка без классов — только если вид есть в самом имени
+const MAT_CLS = { 'КАМЕНЬ': 'камінь', 'МЕТАЛ': 'метал', 'СТЕКЛО И ЗЕРКАЛО': 'скло', 'ДЕРЕВО': 'дерево', 'ФАНЕРА': 'фанера', 'ТЕКСТИЛЬ': 'текстиль' };
+function matClean(s) {
+  return String(s || '').split(/[\r\n]/)[0].replace(/^\s*\[#\]\s*/, '').replace(/\s+\d{4,}\s*$/, '')
+    .replace(/\s*\d{3,4}\s*[xх×*]\s*\d{3,4}(\s*[xх×*]\s*[\d.,]+)?\s*мм(?![а-яa-z])/i, '').replace(/\s+/g, ' ').trim();
+}
+function plateKind(n) {
+  if (/ХДФ|HDF/i.test(n)) return 'ХДФ';
+  if (/ДВП/i.test(n)) return 'ДВП';
+  if (/AGT/i.test(n)) return 'МДФ (AGT)';
+  if (/МДФ|MDF/i.test(n)) return 'МДФ';
+  if (/HPL|компакт|Fenix/i.test(n)) return 'HPL';
+  if (/ДСП|ЛДСП/i.test(n)) return 'ДСП';
+  return '';
+}
+function matLine(i) {
+  const od = M.objs[i]; if (!od || od.mn === undefined || !M.mnames) return '';
+  const raw = String(M.mnames[od.mn] || ''), name = matClean(raw); if (!name) return '';
+  const cls = M.mcl ? M.mcl[od.mn] : undefined;
+  let kind = cls ? (MAT_CLS[cls] || (cls === 'ЛИСТОВЫЕ МАТЕРИАЛЫ' ? (plateKind(raw) || 'ДСП') : '')) : plateKind(raw);
+  if (kind && name.toUpperCase().startsWith(kind.toUpperCase())) kind = '';   // «МДФ 19 …» — вид уже в имени
+  const th = od.k === 'p' && od.th ? fmtN(od.th) + ' мм' : '';
+  let s = (kind ? kind + (th ? ' ' + th : '') + ' · ' : th ? th + ' · ' : '') + name;
+  if (od.pt !== undefined && M.mnames[od.pt]) s += '\nфарба: ' + matClean(M.mnames[od.pt]);
+  return s;
 }
 // ссылка поставщика: своя у детали (выгрузка — od.u), иначе от ближайшей сборки фурнитуры над ней (петля для «основы»)
 function linkOf(i) {
@@ -2371,7 +2404,12 @@ function buildRoom() {
     for (const [col, kind] of [['yellow', 'tile'], ['blue', 'glass']]) {
       const ss = segs.filter(s => s.kind === col), rr = rectsOf(ss, cen), mid = q => q[0].clone().add(q[2]).multiplyScalar(0.5);
       // старый поиск оставлен для нарисованных не под прямым углом (051_1, 030_6)
-      for (const q of loops4(ss)) if (!rr.some(r => mid(r).distanceTo(mid(q)) < 80)) rr.push(q);
+      // только плоские: на угловом фартуке (две стены) цепочка из 4 отрезков обходила угол — косой жёлтый «треугольник»
+      // через столешницу (030_2, скрин Алексея 10.12); такие не рисуем, считаем в ROOM.skewQuads
+      // и только стоячие: фартук и стекло — на стене; нижние линии двух стен через угол давали лежачий кусок на уровне
+      // столешницы (030_2: y 905, от стены до стены) — это и был треугольник
+      const flat = q => { const n = q[1].clone().sub(q[0]).cross(q[2].clone().sub(q[0])); if (n.lengthSq() < 1e-6) return false; n.normalize(); return Math.abs(n.dot(q[3].clone().sub(q[0]))) < 10 && Math.abs(n.y) < 0.3; };
+      for (const q of loops4(ss)) { if (rr.some(r => mid(r).distanceTo(mid(q)) < 80)) continue; if (!flat(q)) { ROOM.skewQuads = (ROOM.skewQuads || 0) + 1; (ROOM.skewList = ROOM.skewList || []).push(kind + ': ' + q.map(v => v.toArray().map(Math.round).join(' ')).join(' | ')); console.warn('фартук/скло: косий чотирикутник не малюється', q.map(v => v.toArray().map(Math.round))); continue; } rr.push(q); }
       for (const loop of rr) addQuad(loop[0], loop[1], loop[2], loop[3], kind, cen.clone().sub(loop[0]));
     }
   }
@@ -3421,6 +3459,7 @@ function modeItems() {
     { icon: 'prof', label: 'профілі', on: showB, keep: true, act: () => { showB = !showB; applyVis(); renderTree(); } },
     { icon: 'lines', label: 'відрізки', on: showL, keep: true, act: () => { showL = !showL; applyVis(); renderTree(); } });
   if (NOTE.list.length) it.push('-', { icon: 'note', label: 'нотатки (' + NOTE.list.length + ')', on: NOTE.on, act: () => noteSet(!NOTE.on) });
+  if (moving.length) { if (!NOTE.list.length) it.push('-'); it.push({ icon: 'hod', label: 'перевірка відкривання', on: HOD.on, act: () => hodSet(!HOD.on) }); }
   return it;
 }
 function camItems() {
@@ -3531,7 +3570,7 @@ function wire() {
     b.addEventListener('pointerleave', () => clearTimeout(t));
     b.addEventListener('contextmenu', e => { e.preventDefault(); clearTimeout(t); clearDims(); }); }
   $('bShowAll').onclick = showAll;
-  wireHintFade(); wireFind(); wirePd(); wireFull(); wireLed(); wireRoom(); wireNotes();
+  wireHintFade(); wireFind(); wirePd(); wireFull(); wireLed(); wireRoom(); wireNotes(); wireHod();
   // какая это модель и когда выгружена — одной строкой вверху структуры (на экране места не занимает; Алексей 30.10)
   { const t = /^\d{4}-\d\d-\d\d \d\d:\d\d/.test(M.date || '') ? new Date(M.date.replace(' ', 'T') + 'Z') : null;   // выгрузка пишет время по Гринвичу
     const z = n => String(n).padStart(2, '0');
@@ -4418,6 +4457,7 @@ function noteLook(on) {
 function noteSet(on) {
   if (on === NOTE.on || (on && drawOn)) return;
   if (on) {
+    if (HOD.on) hodSet(false);
     findOff(); if (LED.on) { ledSet(false); setOn('bLed', false); }
     NOTE.prev = curMode; NOTE.on = true; NOTE.cur = -1; NOTE.all = !TOUCH;
     NOTE.set = new Set(); for (const n of NOTE.list) for (const i of n.idx) NOTE.set.add(i);
@@ -4518,6 +4558,502 @@ function wireNotes() {
   $('nnote').addEventListener('pointerdown', e => e.stopPropagation());
   addEventListener('resize', () => { if (NOTE.on) notePlace(); });
 }
+
+// ---------------- перевірка відкривання ----------------
+// Алексей 10.12 (кухня 030_2): дверь с сушкой на 155° упиралась в приоткрытую посудомойку соседнего ряда — не нашли ни он,
+// ни разбор. Частные случаи не угадать, поэтому одно общее правило: всё, что движется (двери, откидные, подъёмники, ящики),
+// проходит свой ход (1) против неподвижного — ручка духовки, соседний фасад, корпус, техника; (2) против каждого другого
+// движущегося во всех его положениях. Детали — коробки по своим осям (дверь под углом — повёрнутая коробка, а не коробка
+// вокруг неё), неподвижная фурнитура и техника — по своим треугольникам. Что касается уже в закрытом виде (петля на
+// боковине, ручка в фасаде), не считается — счёт таких пар пишется в шапку, молча ничего не выкидывается.
+// Красное — мешает, даже когда сосед лишь приоткрыт (до 15° / 60 мм) или упирается в неподвижное; жёлтое — мешают,
+// только когда оба открыты широко (тесный угол — норма малого пространства, Алексей).
+const HOD = { on: false, ran: false, list: [], cur: -1, all: true, prev: 1, units: [], stat: null };
+const HOD_N = 36, HOD_TOL = 1, HOD_AJAR_DEG = 15, HOD_AJAR_MM = 60;
+const HOD_A = new THREE.MeshBasicMaterial({ color: 0xd61f1f, side: THREE.DoubleSide, depthTest: false, depthWrite: false, transparent: true, opacity: 0.9 });
+const HOD_B = new THREE.MeshBasicMaterial({ color: 0xff8a00, side: THREE.DoubleSide, depthTest: false, depthWrite: false, transparent: true, opacity: 0.9 });
+// коробка детали в её собственных осях: панель — по своим точкам (они уже в осях модели), фурнитура — в осях формы + её матрица
+function hodSolid(i) {
+  const p = parts[i], B = new THREE.Matrix4(), bx = new THREE.Box3();
+  if (!p.meshes.length) return null;
+  const inst = p.isF || p.isB ? p.meshes[0].parent : null;
+  if (inst && inst !== p.g) B.copy(inst.matrix);
+  for (const me of p.meshes) { const g = me.geometry; if (!g.boundingBox) g.computeBoundingBox(); bx.union(g.boundingBox); }
+  if (bx.isEmpty()) return null;
+  return { i, B, min: bx.min.clone(), max: bx.max.clone(), tris: null };
+}
+// треугольники неподвижной фурнитуры / техники — в осях модели (ручка духовки торчит из её коробки, коробкой не обойтись)
+function hodTris(s) {
+  const p = parts[s.i], out = [], v = V3();
+  for (const me of p.meshes) {
+    const g = me.geometry, pos = g.attributes.position, idx = g.index;
+    const n = idx ? idx.count : pos.count;
+    for (let k = 0; k < n; k++) { v.fromBufferAttribute(pos, idx ? idx.getX(k) : k).applyMatrix4(s.B); out.push(v.x, v.y, v.z); }
+  }
+  return new Float32Array(out);
+}
+// коробка в положении P: центр, три оси, полуразмеры (минус допуск)
+function hodObb(s, P) {
+  const M4 = new THREE.Matrix4().multiplyMatrices(P, s.B), e = M4.elements;
+  const hc = s.min.clone().add(s.max).multiplyScalar(0.5), hs = s.max.clone().sub(s.min).multiplyScalar(0.5);
+  const c = hc.clone().applyMatrix4(M4), u = [], h = [hs.x, hs.y, hs.z];
+  for (let k = 0; k < 3; k++) {
+    const a = new THREE.Vector3(e[k * 4], e[k * 4 + 1], e[k * 4 + 2]), L = a.length() || 1;
+    u.push(a.multiplyScalar(1 / L)); h[k] = Math.max(0.05, h[k] * L - HOD_TOL);
+  }
+  const ext = [0, 1, 2].map(j => Math.abs(u[0].getComponent(j)) * h[0] + Math.abs(u[1].getComponent(j)) * h[1] + Math.abs(u[2].getComponent(j)) * h[2]);
+  const box = new THREE.Box3(new THREE.Vector3(c.x - ext[0], c.y - ext[1], c.z - ext[2]), new THREE.Vector3(c.x + ext[0], c.y + ext[1], c.z + ext[2]));
+  return { c, u, h, box };
+}
+// две коробки — разделяющие оси (15 штук)
+function hodObbHit(A, B) {
+  if (!A.box.intersectsBox(B.box)) return false;
+  const R = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], AR = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], E = 1e-6;
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { R[i][j] = A.u[i].dot(B.u[j]); AR[i][j] = Math.abs(R[i][j]) + E; }
+  const d = B.c.clone().sub(A.c), t = [d.dot(A.u[0]), d.dot(A.u[1]), d.dot(A.u[2])], a = A.h, b = B.h;
+  for (let i = 0; i < 3; i++) if (Math.abs(t[i]) > a[i] + b[0] * AR[i][0] + b[1] * AR[i][1] + b[2] * AR[i][2]) return false;
+  for (let j = 0; j < 3; j++) if (Math.abs(t[0] * R[0][j] + t[1] * R[1][j] + t[2] * R[2][j]) > a[0] * AR[0][j] + a[1] * AR[1][j] + a[2] * AR[2][j] + b[j]) return false;
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+    const i1 = (i + 1) % 3, i2 = (i + 2) % 3, j1 = (j + 1) % 3, j2 = (j + 2) % 3;
+    const ra = a[i1] * AR[i2][j] + a[i2] * AR[i1][j], rb = b[j1] * AR[i][j2] + b[j2] * AR[i][j1];
+    if (Math.abs(t[i2] * R[i1][j] - t[i1] * R[i2][j]) > ra + rb) return false;
+  }
+  return true;
+}
+// коробка против треугольников: каждый треугольник — в оси коробки, дальше проверка «коробка — треугольник» по 13 осям
+function hodTriHit(A, tris, tb) {
+  if (!A.box.intersectsBox(tb)) return false;
+  const h = A.h, P = [V3(), V3(), V3()], e = [V3(), V3(), V3()], w = V3(), ax = V3(), n = V3();
+  const bx = A.box;
+  for (let k = 0; k < tris.length; k += 9) {
+    const x0 = tris[k], y0 = tris[k + 1], z0 = tris[k + 2], x1 = tris[k + 3], y1 = tris[k + 4], z1 = tris[k + 5], x2 = tris[k + 6], y2 = tris[k + 7], z2 = tris[k + 8];
+    if (Math.max(x0, x1, x2) < bx.min.x || Math.min(x0, x1, x2) > bx.max.x || Math.max(y0, y1, y2) < bx.min.y || Math.min(y0, y1, y2) > bx.max.y ||
+        Math.max(z0, z1, z2) < bx.min.z || Math.min(z0, z1, z2) > bx.max.z) continue;
+    for (let q = 0; q < 3; q++) {
+      w.set(tris[k + q * 3] - A.c.x, tris[k + q * 3 + 1] - A.c.y, tris[k + q * 3 + 2] - A.c.z);
+      P[q].set(w.dot(A.u[0]), w.dot(A.u[1]), w.dot(A.u[2]));
+    }
+    e[0].subVectors(P[1], P[0]); e[1].subVectors(P[2], P[1]); e[2].subVectors(P[0], P[2]);
+    let sep = false;
+    for (let j = 0; j < 3 && !sep; j++) {                   // оси коробки
+      const a0 = P[0].getComponent(j), a1 = P[1].getComponent(j), a2 = P[2].getComponent(j);
+      if (Math.min(a0, a1, a2) > h[j] || Math.max(a0, a1, a2) < -h[j]) sep = true;
+    }
+    if (sep) continue;
+    n.crossVectors(e[0], e[1]);                              // нормаль треугольника
+    { const r = h[0] * Math.abs(n.x) + h[1] * Math.abs(n.y) + h[2] * Math.abs(n.z), s = n.dot(P[0]); if (Math.abs(s) > r) continue; }
+    for (let i = 0; i < 3 && !sep; i++) for (let j = 0; j < 3 && !sep; j++) {   // оси коробки × рёбра
+      ax.set(0, 0, 0); ax.setComponent(i, 1); ax.cross(e[j]);
+      if (ax.lengthSq() < 1e-12) continue;
+      const p0 = ax.dot(P[0]), p1 = ax.dot(P[1]), p2 = ax.dot(P[2]);
+      const r = h[0] * Math.abs(ax.x) + h[1] * Math.abs(ax.y) + h[2] * Math.abs(ax.z);
+      if (Math.min(p0, p1, p2) > r || Math.max(p0, p1, p2) < -r) sep = true;
+    }
+    if (!sep) return true;
+  }
+  return false;
+}
+function hodHit(A, f) { return f.tris ? hodTriHit(A, f.tris, f.tbox) : hodObbHit(A, f.obb); }
+// подвижные «системы» — как по щелчку: фасад с петлями, ящик с направляющими (scopeIds); пересекающиеся — одна
+function hodUnits() {
+  const groups = [];
+  for (const pr of moving) {
+    const ids = scopeIds(pr.i);
+    const hit = groups.filter(g => [...ids].some(id => g.has(id)));
+    const g = new Set(ids); for (const o of hit) { for (const id of o) g.add(id); groups.splice(groups.indexOf(o), 1); }
+    groups.push(g);
+  }
+  return groups.map(ids => {
+    const mem = moving.filter(pr => pr.chainA.some(id => ids.has(id)));
+    return { ids, mem: mem.map(pr => pr.i) };
+  });
+}
+// положение члена системы, когда система открыта на долю t (остальное закрыто)
+function hodPose(U, i, t) { return poseOf(parts[i], id => U.ids.has(id) ? t : 0); }
+const HOD_TECH = /^(анимац|эластичн|блок\s*\d|s\.|k\.|p\.|b\.|m\.)/i;
+function hodModule(i, skip) {
+  const p = parts[i];
+  for (const id of p.v || []) {
+    if (skip && skip.has(id)) continue;
+    const nm = String(M.names[id] || '').trim();
+    if (!nm || HOD_TECH.test(nm) || /петл|направля|ограничит|фасад|^[\d\s]+$/i.test(nm)) continue;
+    if (M.ntype && M.ntype[id] === 'layer') break;
+    return nm;
+  }
+  return '';
+}
+// имя для человека: что это (двері / шухляда…) и в каком шкафу; служебные приставки Базиса (m. s. k. b.) — прочь;
+// в шкафу с техникой — её имя (у посудомойки шкаф зовётся «НМ.ПМ.600», а фасад — просто «фасад»)
+const hodClean = s => String(s || '').replace(/^\s*[msbkp]\.\s*/i, '').replace(/\s+/g, ' ').trim()
+  .split(' ').filter((w, k, a) => a.indexOf(w) === k).join(' ');            // «SMV8ZCX07E SMV8ZCX07E» — одно слово дважды
+const hodV = (U, one, many) => U.word === 'двері' ? many : one;              // двері — множина
+function hodLabel(U) {
+  if (U.label) return U.label;
+  const cab = hodClean(U.ownName);
+  let tech = '', tv = 0;
+  for (const i of U.own) {
+    const p = parts[i]; if (!p.isF || p.chainA.length) continue;
+    const s = hodSolid(i); if (!s) continue;
+    const d = s.max.clone().sub(s.min), v = d.x * d.y * d.z;
+    if (v > tv && [d.x, d.y, d.z].filter(x => x > 300).length >= 2) { tv = v; tech = hodClean(p.n).replace(/^\[[^\]]*\]\s*/, ''); }
+  }
+  if (tech.length > 42) tech = tech.slice(0, 40) + '…';
+  let what = U.word;
+  if (U.word === 'шухляда') {
+    const v = parts[U.main].v || [];
+    for (const id of v) { const nm = hodClean(M.names[id]); if (!nm || (M.ntype && M.ntype[id] === 'layer') || /^подвижн|^блок\s*\d|^анимац|^эластичн|tandembox|legrabox|movento|tandem/i.test(nm) || nm === cab) continue; what = 'шухляда «' + nm + '»'; break; }
+    if (what === 'шухляда' && v.some(id => /внутр/i.test(M.names[id] || ''))) what = 'внутрішня шухляда';
+  }
+  return what + (cab ? ' шафи «' + cab + '»' : '') + (tech ? ' (' + tech + ')' : '');
+}
+function hodPartLabel(i) {
+  const p = parts[i], md = hodClean(hodModule(i));
+  const nm = hodClean(p.n) || 'деталь';
+  return '«' + nm + '»' + (md && md !== nm ? ' (' + md + ')' : '');
+}
+// одинаковые подписи (две двери холодильника) — различаем верх / низ / лево / право по середине главной детали
+function hodNames(U) {
+  const by = new Map();
+  for (const u of U) { u.label = null; const l = hodLabel(u); if (!by.has(l)) by.set(l, []); by.get(l).push(u); }
+  for (const [l, g] of by) {
+    if (g.length < 2) { g[0].label = l; continue; }
+    const c = g.map(u => { const s = hodSolid(u.main); return s.min.clone().add(s.max).multiplyScalar(0.5); });
+    const dy = Math.max(...c.map(v => v.y)) - Math.min(...c.map(v => v.y));
+    g.forEach((u, k) => {
+      const ord = g.map((_, j) => j).sort((a, b) => dy > 50 ? c[b].y - c[a].y : c[a].x - c[b].x).indexOf(k);
+      const end = u.word === 'двері' ? 'і' : /шухляда/.test(l) ? 'я' : 'ій';
+      const tag = g.length === 2 ? (dy > 50 ? ['верхн', 'нижн'] : ['лів', 'прав'])[ord] + (dy > 50 ? end : end === 'ій' ? 'ий' : end === 'я' ? 'а' : 'і')
+                                 : (ord + 1) + (dy > 50 ? '-а згори:' : '-а зліва:');
+      u.label = tag + ' ' + l;
+    });
+  }
+}
+// как открыта система на шаге k: градусы поворота главной детали или миллиметры сдвига
+function hodOpen(U, k) { return U.rot ? U.deg[k] : U.mm[k]; }
+function hodFmt(U, k) { return U.rot ? Math.round(U.deg[k]) + '°' : Math.round(U.mm[k]) + ' мм'; }
+function hodAjar(U, k) { return U.rot ? U.deg[k] <= HOD_AJAR_DEG : U.mm[k] <= HOD_AJAR_MM; }
+// открыта достаточно для работы: дверь — от 90° (сушка, ящики за ней выходят — Алексей 10.12); остальное — до конца
+function hodWide(U, k) { return k >= HOD_N || (U.word === 'двері' && U.deg[k] >= 89.5); }
+// точное место упора между шагами k-1 (свободно) и k (упор): делением пополам, 10 раз (шаг 155° / 36 = 4° — грубо для «90 или 89»)
+function hodRefine(U, k, test) {
+  let lo = (k - 1) / HOD_N, hi = k / HOD_N;
+  for (let n = 0; n < 10; n++) { const m = (lo + hi) / 2; if (test(U.sol.map(s => hodObb(s, hodPose(U, s.i, m))))) hi = m; else lo = m; }
+  return lo;
+}
+function hodOpenT(U, t) {
+  const P = hodPose(U, U.main, t);
+  if (U.rot) { const q = new THREE.Quaternion(), pp = V3(), sc = V3(); P.decompose(pp, q, sc); return THREE.MathUtils.radToDeg(2 * Math.acos(Math.min(1, Math.abs(q.w)))); }
+  const s = hodSolid(U.main), c0 = s.min.clone().add(s.max).multiplyScalar(0.5); return c0.clone().applyMatrix4(P).distanceTo(c0);
+}
+function hodFmtT(U, t) { const v = hodOpenT(U, t); return U.rot ? Math.floor(v) + '°' : Math.floor(v) + ' мм'; }
+function hodWideT(U, t) { return t >= 0.999 || (U.word === 'двері' && hodOpenT(U, t) >= 89.5); }
+const HOD_HINGE = 40;
+// срезать у панели полосу HOD_HINGE со стороны оси поворота (ось a через точку c); панель уже — не трогаем
+function hodTrimHinge(s, a, c, k) {
+  const sz = q => s.max.getComponent(q) - s.min.getComponent(q);
+  if (sz(k) < 3 * HOD_HINGE) return false;
+  const ck = c.getComponent(k), dMin = Math.abs(ck - s.min.getComponent(k)), dMax = Math.abs(ck - s.max.getComponent(k));
+  if (Math.min(dMin, dMax) > 80) return false;                 // ось не у края этой панели
+  if (dMin < dMax) s.min.setComponent(k, s.min.getComponent(k) + HOD_HINGE); else s.max.setComponent(k, s.max.getComponent(k) - HOD_HINGE);
+  return true;
+}
+function hodRun() {
+  const t0 = performance.now(), st = { units: 0, fixed: 0, touch0: 0, noPanel: 0, pairs: 0, own: 0, inner: 0, trim: 0, hingeSkip: 0, coplanar: 0, sameCab: 0, innerY: 0 };
+  const U = hodUnits().filter(u => {
+    const pan = u.mem.filter(i => parts[i].kind === 'p');
+    if (!pan.length) { st.noPanel++; return false; }
+    // главная деталь — самая большая панель системы (фасад), по ней — сколько открыто
+    let best = -1, bv = -1;
+    for (const i of pan) { const s = hodSolid(i); if (!s) continue; const d = s.max.clone().sub(s.min), v = d.x * d.y + d.y * d.z + d.x * d.z; if (v > bv) { bv = v; best = i; } }
+    u.main = best; return best >= 0;
+  });
+  // ход каждой системы: коробки членов на каждом шаге, общий охват пути
+  for (const u of U) {
+    u.sol = u.mem.map(hodSolid).filter(Boolean);
+    u.obb = []; u.deg = []; u.mm = []; u.sweep = new THREE.Box3();
+    const ms = hodSolid(u.main), c0 = ms.min.clone().add(ms.max).multiplyScalar(0.5);
+    // полоса у петель не считается: Базис крутит фасад вокруг неподвижной оси, и край у петель «вдавливается» в соседа,
+    // стоящего вровень (050_3: 9 дверей «упирались» в фальшпанели на 20–27°); настоящая петля выносит фасад вперёд
+    { const q = new THREE.Quaternion(), pp = V3(), sc = V3(); hodPose(u, u.main, 1).decompose(pp, q, sc);
+      if (THREE.MathUtils.radToDeg(2 * Math.acos(Math.min(1, Math.abs(q.w)))) > 5) {
+        let L = null; for (const id of parts[u.main].chainA) { const n = animNode[id]; if (u.ids.has(id) && (!L || Math.abs(n.ang) > Math.abs(L.ang))) L = n; }
+        if (L) {
+          // ширина фасада — его большая сторона поперёк оси; у петли: полосу широких деталей срезать, мелкое (чашки петель,
+          // торцы уголков вдоль кромки) — не считать вовсе
+          const A3 = [Math.abs(L.a.x), Math.abs(L.a.y), Math.abs(L.a.z)], j = A3.indexOf(Math.max(...A3));
+          const ks = [0, 1, 2].filter(q => q !== j), msz = q => ms.max.getComponent(q) - ms.min.getComponent(q);
+          const k = msz(ks[0]) >= msz(ks[1]) ? ks[0] : ks[1], ck = L.c.getComponent(k);
+          u.hingeK = k; u.hingeC = ck; u.axisJ = j;
+          u.sol = u.sol.filter(s => {
+            const ident = s.B.equals(new THREE.Matrix4());
+            const bx = ident ? new THREE.Box3(s.min, s.max) : hodObb(s, hodPose(u, s.i, 0)).box;
+            const lo = bx.min.getComponent(k), hi = bx.max.getComponent(k), near = Math.max(Math.abs(lo - ck), Math.abs(hi - ck));
+            if (near <= 80) { st.hingeSkip++; return false; }
+            if (ident && (parts[s.i].kind === 'p' || parts[s.i].kind === 'b') && hodTrimHinge(s, L.a, L.c, k)) st.trim++;
+            return true;
+          });
+        }
+      } }
+    for (let k = 0; k <= HOD_N; k++) {
+      const t = k / HOD_N, row = u.sol.map(s => hodObb(s, hodPose(u, s.i, t)));
+      for (const o of row) u.sweep.union(o.box);
+      u.obb.push(row);
+      const P = hodPose(u, u.main, t), q = new THREE.Quaternion(), pp = V3(), sc = V3(); P.decompose(pp, q, sc);
+      u.deg.push(THREE.MathUtils.radToDeg(2 * Math.acos(Math.min(1, Math.abs(q.w)))));
+      u.mm.push(c0.clone().applyMatrix4(P).distanceTo(c0));
+    }
+    u.rot = u.deg[HOD_N] > 5;
+    if (u.rot) {
+      const P = hodPose(u, u.main, 1), q = new THREE.Quaternion(), pp = V3(), sc = V3(); P.decompose(pp, q, sc);
+      const ax = new THREE.Vector3(q.x, q.y, q.z).normalize();
+      const dy = c0.clone().applyMatrix4(hodPose(u, u.main, 0.3)).y - c0.y;
+      u.word = Math.abs(ax.y) > 0.7 ? 'двері' : dy < 0 ? 'відкидний фасад' : 'підйомник';
+    } else u.word = 'шухляда';
+    // свой шкаф — ближайший владелец системы, в котором есть неподвижные панели. С ним система не сверяется: Базис крутит
+    // фасад вокруг неподвижной оси, а настоящая петля выносит его вперёд (дверь «входила» в свою боковину на 101°, 030_2),
+    // техника за своим фасадом (посудомойка, холодильник) в жизни открывается вместе с ним, а в модели стоит.
+    const h = parts[u.main].h; let top = -1; for (let k = h.length - 1; k >= 0; k--) if (u.ids.has(h[k])) { top = k; break; }
+    u.own = new Set();
+    for (let k = top + 1; top >= 0 && k < h.length; k++) {
+      if (M.ntype && M.ntype[h[k]] === 'layer') break;
+      const under = partsUnder(h[k]);
+      if (under.some(i => parts[i].kind === 'p' && !parts[i].chainA.length)) { u.own = new Set(under); u.ownName = M.names[h[k]] || ''; break; }
+    }
+  }
+  st.units = U.length;
+  hodNames(U);
+  // неподвижное: всё, что не движется, кроме линий
+  const MOV = new Set(moving.map(p => p.i)), FX = [];
+  parts.forEach((p, i) => {
+    if (MOV.has(i) || p.isL) return;
+    const s = hodSolid(i); if (!s) return;
+    s.obb = hodObb(s, p.g.matrix);
+    if (p.isF) { s.tris = hodTris(s); s.tbox = new THREE.Box3(); const v = V3(); for (let k = 0; k < s.tris.length; k += 3) s.tbox.expandByPoint(v.set(s.tris[k], s.tris[k + 1], s.tris[k + 2])); }
+    FX.push(s);
+  });
+  st.fixed = FX.length;
+  const out = [];
+  // (1) против неподвижного: первый шаг, где член системы входит в неподвижную деталь, которой не касался закрытым
+  for (const u of U) {
+    const cand = FX.filter(f => (f.tbox || f.obb.box).intersectsBox(u.sweep));
+    const pairs = [];
+    u.sol.forEach((s, m) => {
+      for (const f of cand) {
+        if (u.own.has(f.i)) { st.own++; continue; }
+        if (!(f.tbox || f.obb.box).intersectsBox(u.sweep)) continue;
+        if (hodHit(u.obb[0][m], f)) { st.touch0++; continue; }
+        pairs.push([m, f]);
+      }
+    });
+    let hit = null;
+    for (let k = 1; k <= HOD_N && !hit; k++) for (const [m, f] of pairs) if (hodHit(u.obb[k][m], f)) { hit = { k, f, m }; break; }
+    // дверь, которая встаёт хотя бы на 90°, работает — упор дальше 90° жёлтый (может быть и упрощением модели: Базис крутит
+    // фасад вокруг неподвижной оси, настоящая петля выносит его вперёд)
+    if (hit) {
+      const tf = hodRefine(u, hit.k, row => pairs.some(([m, f]) => hodHit(row[m], f)));
+      out.push({ red: !hodWideT(u, tf), a: u, ka: hit.k, fix: hit.f.i, who: u.sol[hit.m].i,
+        text: hodLabel(u) + hodV(u, ' відчиняється', ' відчиняються') + ' лише до ' + hodFmtT(u, tf) + ' з ' + hodFmt(u, HOD_N) + ': далі' + hodV(u, ' впирається', ' впираються') + ' в ' + hodPartLabel(hit.f.i) + '.' });
+    }
+  }
+  // (2) против другого движущегося: все пары положений
+  for (let x = 0; x < U.length; x++) for (let y = x + 1; y < U.length; y++) {
+    const A = U[x], B = U[y];
+    if (!A.sweep.intersectsBox(B.sweep)) continue;
+    if (A.mem.some(i => B.mem.includes(i))) continue;            // одна система внутри другой
+    // двери в одном ряду (фасады в одной плоскости, оси параллельны): мешать друг другу могут только у петли — а там
+    // модель врёт (неподвижная ось); 002_9: 30 пар соседних шкафчиков «заважали» на 3° и 99°
+    if (A.word === 'двері' && B.word === 'двері' && A.axisJ === B.axisJ) {
+      const sa = hodSolid(A.main), sb = hodSolid(B.main), da = sa.max.clone().sub(sa.min), db = sb.max.clone().sub(sb.min);
+      const na = [da.x, da.y, da.z].indexOf(Math.min(da.x, da.y, da.z)), nb = [db.x, db.y, db.z].indexOf(Math.min(db.x, db.y, db.z));
+      if (na === nb && Math.abs((sa.min.getComponent(na) + sa.max.getComponent(na)) - (sb.min.getComponent(nb) + sb.max.getComponent(nb))) / 2 < 40) { st.coplanar++; continue; }
+    }
+    st.pairs++;
+    const mp = [];
+    for (let a = 0; a < A.sol.length; a++) for (let b = 0; b < B.sol.length; b++) {
+      if (hodObbHit(A.obb[0][a], B.obb[0][b])) { st.touch0++; continue; }
+      mp.push([a, b]);
+    }
+    if (!mp.length) continue;
+    const hits = [];
+    for (let ka = 0; ka <= HOD_N; ka++) for (let kb = 0; kb <= HOD_N; kb++) {
+      if (!ka && !kb) continue;
+      for (const [a, b] of mp) if (hodObbHit(A.obb[ka][a], B.obb[kb][b])) { hits.push([ka, kb]); break; }
+    }
+    if (!hits.length) continue;
+    const H = new Set(hits.map(([a, b]) => a * 1000 + b));
+    // первый шаг G, на котором он упирается в S, стоящий на шаге ks (G — первый в паре, если ga)
+    const firstG = (ga, ks) => { for (let k = 1; k <= HOD_N; k++) if (H.has(ga ? k * 1000 + ks : ks * 1000 + k)) return k; return -1; };
+    const ajarK = S => { for (let k = 1; k <= HOD_N; k++) if (!hodAjar(S, k)) return k; return HOD_N; };
+    // точное место упора G (S стоит на шаге ks) — между шагами c-1 и c
+    const freeG = (G, S, ga, ks, c) => hodRefine(G, c, row => mp.some(([a, b]) => hodObbHit(row[ga ? a : b], S.obb[ks][ga ? b : a])));
+    let done = false;
+    for (const [G, S, ga] of [[A, B, true], [B, A, false]]) {
+      const c0 = firstG(ga, 0);
+      if (c0 < 0) continue;
+      const gS = hodFmt(G, c0), sk = S.word === 'двері' ? 'закриті ' : 'закритий ';
+      if (hodAjar(G, c0)) {
+        // упирается сразу, с закрытым S: G стоит за ним (внутренний ящик за дверью) — так задумано; проверяем только,
+        // что при открытом S он выходит свободно
+        st.inner++; G.inner = true;
+        const cN = firstG(ga, HOD_N);
+        if (cN > 0) out.push({ red: true, a: G, b: S, ka: cN, kb: HOD_N,
+          text: hodLabel(G) + ' стоїть за ' + hodLabel(S) + ' і навіть при повністю відчинених (' + hodFmt(S, HOD_N) + ') виходить лише на ' + hodFmt(G, cN) + '.' });
+        done = true; break;
+      }
+      const t0f = freeG(G, S, ga, 0, c0);
+      let txt = hodLabel(G) + hodV(G, ' відчиняється', ' відчиняються') + ' лише до ' + hodFmtT(G, t0f) + ' з ' + hodFmt(G, HOD_N) + ': далі' + hodV(G, ' впирається', ' впираються') + ' в ' + sk + hodLabel(S) + '.';
+      let kb = 0, red = !hodWideT(G, t0f);
+      if (S.word === 'відкидний фасад') {
+        const ka = ajarK(S), cA = firstG(ga, ka);
+        if (cA > 0 && cA < c0) {
+          const tAf = freeG(G, S, ga, ka, cA);
+          txt += ' А коли ' + (S.word === 'двері' ? 'їх' : 'його') + ' прочинено на ' + hodFmt(S, ka) + ' — лише до ' + hodFmtT(G, tAf) + '.'; kb = ka;
+          if (!hodWideT(G, tAf)) red = true;
+        }
+      }
+      out.push({ red, a: G, b: S, ka: kb ? firstG(ga, kb) : c0, kb, text: txt });
+      done = true; break;
+    }
+    if (done) continue;
+    // откидной фасад (посудомойка) в жизни стоит приоткрытым — мешать ему приоткрытому = красное (Алексей 10.12)
+    for (const [G, S, ga] of [[A, B, true], [B, A, false]]) {
+      if (S.word !== 'відкидний фасад') continue;
+      const ka = ajarK(S); let best = null;
+      for (let ks = 1; ks <= ka; ks++) { const c = firstG(ga, ks); if (c > 0) { best = { ks, c }; break; } }
+      if (best) { const tb = freeG(G, S, ga, best.ks, best.c); out.push({ red: !hodWideT(G, tb), a: G, b: S, ka: best.c, kb: best.ks,
+        text: hodLabel(G) + hodV(G, ' відчиняється', ' відчиняються') + ' лише до ' + hodFmtT(G, tb) + ', коли ' + hodLabel(S) + ' прочинено лише на ' + hodFmt(S, best.ks) + '.' }); done = true; break; }
+    }
+    if (done) continue;
+    let ylw = null;
+    for (const [ka, kb] of hits) { const s = ka + kb; if (!ylw || s < ylw.s) ylw = { s, ka, kb }; }
+    out.push({ red: false, a: A, b: B, ka: ylw.ka, kb: ylw.kb,
+      text: hodLabel(A) + ' і ' + hodLabel(B) + ' заважають одне одному, коли обидва відчинені (' + hodFmt(A, ylw.ka) + ' і ' + hodFmt(B, ylw.kb) + ') — відчиняти по черзі.' });
+  }
+  // жёлтое по одной паре шкафов — одной строкой (верхний и нижний ящик одного угла — одно и то же), остальные — «і ще N»
+  const grp = new Map(), fin = [];
+  // очевидное не пишем (Алексей 10.12: «внутренний ящик мешает, когда открыт внешний — это ж естественно»): жёлтое внутри
+  // одного шкафа и жёлтое с внутренним ящиком (он выходит, только когда открыта его дверь) — только в счёт подвала
+  const sameCab = x => x.b && x.a.ownName && x.a.ownName === x.b.ownName && x.a.own.size === x.b.own.size;
+  for (const x of out) {
+    if (!x.red && sameCab(x)) { st.sameCab++; continue; }
+    if (!x.red && (x.a.inner || (x.b && x.b.inner))) { st.innerY++; continue; }
+    if (x.red) { fin.push(x); continue; }
+    const key = [x.a.ownName || x.a.main, x.b ? x.b.ownName || x.b.main : 'f' + x.fix].sort().join('|');
+    if (grp.has(key)) { grp.get(key).more++; continue; }
+    x.more = 0; grp.set(key, x); fin.push(x);
+  }
+  for (const x of fin) if (x.more) x.text += ' (і ще ' + x.more + ' так само між цими шафами)';
+  fin.sort((p, q) => (q.red - p.red));
+  HOD.units = U; HOD.list = fin; HOD.ran = true;
+  HOD.stat = Object.assign(st, { ms: Math.round(performance.now() - t0) });
+  return out;
+}
+function hodLook(item) {
+  for (const p of parts) if (p.hodOn) {
+    p.hodOn = false; p.noteOn = false;
+    for (const x of p.meshes) if (x.userData.noteMat) { x.material = x.userData.noteMat; delete x.userData.noteMat; x.renderOrder = 0; }
+  }
+  if (!item) return;
+  const put = (i, mt) => { const p = parts[i]; p.hodOn = p.noteOn = true; for (const x of p.meshes) { if (!x.userData.noteMat) x.userData.noteMat = x.material; x.material = mt; x.renderOrder = 21; } };
+  for (const i of item.a.mem) if (parts[i].kind === 'p') put(i, HOD_A);
+  if (item.b) { for (const i of item.b.mem) if (parts[i].kind === 'p') put(i, HOD_B); }
+  else put(item.fix, HOD_B);
+}
+function hodAllIds() { const s = new Set(); for (const u of HOD.units) for (const id of u.ids) s.add(id); return s; }
+function hodGo(k) {
+  const it = HOD.list[k]; if (!it) return;
+  HOD.cur = k;
+  if (hideFac) { hideFac = false; setOn('bFac', false); applyVis(); }
+  const idx = it.a.mem.concat(it.b ? it.b.mem : [it.fix]);
+  if (idx.some(i => !effVisible(parts[i]))) showAll();
+  const keep = new Set([...it.a.ids, ...(it.b ? it.b.ids : [])]);
+  startAnim([...hodAllIds()].filter(id => !keep.has(id)), 0);
+  startAnim([...it.a.ids], it.ka / HOD_N);
+  if (it.b) startAnim([...it.b.ids], it.kb / HOD_N);
+  hodLook(it);
+  // камера — на место касания в его положении
+  const b = new THREE.Box3();
+  for (const o of it.a.obb[it.ka]) b.union(o.box);
+  if (it.b) for (const o of it.b.obb[it.kb]) b.union(o.box);
+  const box = b.applyMatrix4(root.matrixWorld);
+  if (!it.b) box.union(new THREE.Box3().setFromObject(parts[it.fix].g));
+  const sz = box.getSize(V3()); box.expandByScalar(Math.max(200, Math.max(sz.x, sz.y, sz.z) * 0.25));
+  fitBox(box);
+  hodRender();
+}
+function hodSet(on) {
+  if (on === HOD.on || (on && drawOn)) return;
+  if (on) {
+    if (NOTE.on) noteSet(false);
+    findOff(); if (LED.on) { ledSet(false); setOn('bLed', false); }
+    clearSel();
+    if (!HOD.ran) { $('hnK').textContent = 'перевіряю…'; $('hnote').classList.add('show'); }
+    HOD.on = true; HOD.prev = curMode; HOD.cur = -1;
+    setTimeout(() => { if (!HOD.ran) hodRun(); mode(2); $('hnote').classList.add('show'); hodRender(); need(); }, 30);
+  } else {
+    HOD.on = false; hodLook(null); mode(HOD.prev);
+    startAnim([...hodAllIds()], 0);
+    $('hnote').classList.remove('show');
+  }
+  need();
+}
+function hodRender() {
+  const L = HOD.list, k = HOD.cur, cur = $('hnCur'), all = $('hnAll'), s = HOD.stat;
+  const nr = L.filter(x => x.red).length;
+  $('hnK').textContent = k >= 0 ? (k + 1) + ' / ' + L.length : (L.length ? 'заважає: ' + L.length + (nr ? ' (червоних ' + nr + ')' : '') : 'перешкод не знайдено');
+  const row = (n, j) => {
+    const r = document.createElement('div'); r.className = 'nnr' + (j === k ? ' on' : '');
+    r.innerHTML = '<i></i><div><p></p></div>';
+    r.children[0].textContent = j + 1; r.children[0].style.background = n.red ? '#d61f1f' : '#e0a800';
+    r.querySelector('p').textContent = n.text;
+    r.onclick = e => { e.stopPropagation(); hodGo(j); };
+    return r;
+  };
+  cur.replaceChildren(); all.replaceChildren();
+  if (k >= 0 && !HOD.all) cur.appendChild(row(L[k], k));
+  if (HOD.all) L.forEach((n, j) => all.appendChild(row(n, j)));
+  const f = document.createElement('div'); f.className = 'nmsg';
+  f.textContent = s ? 'перевірено: рухомих ' + s.units + ', нерухомих ' + s.fixed + ', пар рухомих ' + s.pairs +
+    (s.noPanel ? '; без панелей (лише фурнітура) — ' + s.noPanel : '') + '. Не рахуються: торкаються вже закритими — ' + s.touch0 +
+    '; зі своїм корпусом і технікою в ньому — ' + s.own + '; внутрішні за дверима — ' + s.inner +
+    '; смуга фасаду ' + HOD_HINGE + ' мм біля петель (справжня петля виносить фасад вперед) — у ' + s.trim + ' деталей, дрібне біля петель — ' + s.hingeSkip +
+    '; сусідні двері в одному ряду між собою — ' + s.coplanar + ' пар; очевидне (у межах однієї шафи — ' + s.sameCab +
+    ', з внутрішніми шухлядами — ' + s.innerY + ')' +
+    '. Техніка без анімації не відчиняється — її власні двері не перевіряються. Стіни не перевіряються.' : '';
+  all.appendChild(f);
+  setOn('hnList', HOD.all);
+  const b = $('hnote'), sf = safe();
+  b.style.left = (10 + sf.l) + 'px';
+  if (TOUCH) { b.style.right = (10 + sf.r) + 'px'; b.style.top = 'auto'; b.style.bottom = (innerHeight - barTop() + 8) + 'px'; }
+  else { b.style.top = (12 + sf.t) + 'px'; b.style.bottom = 'auto'; }
+  if (HOD.all && k >= 0) { const r = all.children[k]; if (r) r.scrollIntoView({ block: 'nearest' }); }
+  need();
+}
+function wireHod() {
+  $('hnPrev').innerHTML = ICON.prev; $('hnNext').innerHTML = ICON.next; $('hnList').innerHTML = ICON.list; $('hnX').innerHTML = ICON.x;
+  $('hnPrev').title = 'попередня'; $('hnNext').title = 'наступна'; $('hnList').title = 'список усіх'; $('hnX').title = 'закрити перевірку';
+  const N = () => HOD.list.length;
+  $('hnPrev').onclick = e => { e.stopPropagation(); if (N()) hodGo(HOD.cur <= 0 ? N() - 1 : HOD.cur - 1); };
+  $('hnNext').onclick = e => { e.stopPropagation(); if (N()) hodGo(HOD.cur < 0 || HOD.cur >= N() - 1 ? 0 : HOD.cur + 1); };
+  $('hnList').onclick = e => { e.stopPropagation(); HOD.all = !HOD.all; hodRender(); };
+  $('hnX').onclick = e => { e.stopPropagation(); hodSet(false); };
+  $('hnote').addEventListener('pointerdown', e => e.stopPropagation());
+  addEventListener('resize', () => { if (HOD.on) hodRender(); });
+}
+window.__hod = { run: () => { hodRun(); return HOD.stat; }, list: () => HOD.list.map(x => (x.red ? 'RED ' : 'YLW ') + x.text), go: k => hodGo(k), on: v => hodSet(v),
+  units: () => HOD.units.map(u => ({ label: hodLabel(u), mem: u.mem.length, rot: u.rot, max: u.rot ? Math.round(u.deg[HOD_N]) : Math.round(u.mm[HOD_N]) })),
+  card: i => { selectPart(i, -1); return $('card').innerText; },
+  tileQ: () => ROOM.surfs.filter(s => s.kind === 'tile').map(s => { const p = s.m.geometry.attributes.position; const o = []; for (let k = 0; k < p.count; k++) o.push([p.getX(k), p.getY(k), p.getZ(k)].map(Math.round).join(' ')); return [...new Set(o)]; }),
+  skew: () => ROOM.skewList || [],
+  room: () => ({ tiles: ROOM.surfs.filter(s => s.kind === 'tile').length, glass: ROOM.surfs.filter(s => s.kind === 'glass').length, skew: ROOM.skewQuads || 0 }),
+  why: k => { const x = HOD.list[k]; if (!x) return null; const L = []; for (const id of parts[x.a.main].chainA) { const n = animNode[id]; L.push({ id, nm: M.names[id], a: n.a, c: n.c, ang: Math.round(n.ang * 57.3), d: n.d, inU: x.a.ids.has(id) }); }
+    const ms = hodSolid(x.a.main); let pr = null;
+    if (x.b) for (let a = 0; a < x.a.sol.length && !pr; a++) for (let b = 0; b < x.b.sol.length; b++) if (hodObbHit(x.a.obb[x.ka][a], x.b.obb[x.kb][b])) { pr = { A: parts[x.a.sol[a].i].n + '/' + parts[x.a.sol[a].i].kind, Abox: [x.a.sol[a].min, x.a.sol[a].max], B: parts[x.b.sol[b].i].n + '/' + parts[x.b.sol[b].i].kind, Bbox: [x.b.sol[b].min, x.b.sol[b].max], ka: x.ka, kb: x.kb }; break; }
+    return { pr, who: x.who !== undefined ? parts[x.who].n + ' / ' + parts[x.who].kind : null, main: parts[x.a.main].n, mainBox: [ms.min, ms.max], solMain: x.a.sol.find(s => s.i === x.a.main), links: L,
+      fix: x.fix !== undefined ? { n: parts[x.fix].n, box: hodSolid(x.fix) } : null }; },
+  mats: () => { const seen = new Set(), out = []; parts.forEach((p, i) => { const od = M.objs[i]; if ((p.kind === 'p' || p.kind === 'b') && od.mn !== undefined && !seen.has(od.mn + '|' + od.pt)) { seen.add(od.mn + '|' + od.pt); out.push(i); } }); return out; },
+  dbg: () => ({ units: HOD.units.map(u => ({ main: parts[u.main].n, own: u.ownName, h: parts[u.main].h.map(id => M.names[id] + (M.ntype && M.ntype[id] ? ':' + M.ntype[id] : '')), v: parts[u.main].v.map(id => M.names[id]) })),
+    fix: HOD.list.filter(x => !x.b).map(x => ({ n: parts[x.fix].n, h: parts[x.fix].h.map(id => M.names[id]), box: new THREE.Box3().setFromObject(parts[x.fix].g) })) }) };
 
 // ---------------- чертёж детали во весь экран (монтажники 30.10, ТЗ 4.3) ----------------
 // Карточка панели → «креслення»: деталь плашмя, сторона — та, что сейчас к смотрящему (кнопка — перевернуть). Контур и
@@ -9670,7 +10206,7 @@ function joinShow(u) {
   drawFix = drawN = un.lay.n;
   metalPlace(metalCam(un, un.view), un.lay.px, un.lay.py);
   if (!dims.some(d => d.mk === un.u)) { joinRows(un); texDims(un); }
-  if (!secs.some(q => q.mk === un.u)) joinSecAuto(un);
+  joinSecAuto(un);
   fitView();
   frameName = joinTitle(un); const nm = $('dName'); if (nm) nm.value = frameName;
   syncPanel(); drawInfo(); need();
@@ -9685,7 +10221,30 @@ function joinInner(f, A, O) {
   return f.bars.filter(q => { const s = q.getSize(V3()); return s[A] < s[O] && s[O] >= W * 0.8 && q.min[A] > fb.min[A] + 1 && q.max[A] < fb.max[A] - 1; })
     .sort((p, q) => p.min[A] - q.min[A]);
 }
+// разрез Б по краю фасада (Алексей 09.12, 050.10: столяр не увидел R2 на отдельном профиле): рамка на своём месте и кусок
+// плиты — где лицо, где тыл, на каком ребре скругление. Линия поперёк левой стойки крайнего левого фасада, посреди большего
+// поля, мимо чашек петель. Разрезы, сохранённые без пометки: А–А — оба конца внутри фасада, Б — один конец снаружи
+function joinSecEdge(un) {
+  const { R, U } = viewAxes();
+  const f = un.facs.slice().sort((p, q) => p.fbox.min[R] - q.fbox.min[R])[0], fb = f.fbox;
+  const cuts = [fb.min[U], ...joinInner(f, U, R).flatMap(q => [q.min[U], q.max[U]]), fb.max[U]];
+  let u = (fb.min[U] + fb.max[U]) / 2, best = -1;
+  for (let i = 0; i + 1 < cuts.length; i += 2) if (cuts[i + 1] - cuts[i] > best) { best = cuts[i + 1] - cuts[i]; u = (cuts[i] + cuts[i + 1]) / 2; }
+  const hu = (f.holes || []).map(h => (h.a[U] + h.e[U]) / 2);
+  for (const d of [0, 60, -60, 120, -120, 180, -180]) if (!hu.some(v => Math.abs(v - (u + d)) < 30)) { u += d; break; }
+  const a = fb.getCenter(V3()); a[U] = u; const b = a.clone(); a[R] = fb.min[R] - 8; b[R] = fb.min[R] + 45;
+  const used = new Set(secs.map(q => q.letter)), letter = [...SEC_LET].find(ch => !used.has(ch)) || '?';
+  const sc = { a, b, s: 1, vdir: viewDir().clone(), fs: hideFac, letter, sN: 1, rot: 0, auto: true, mk: un.u,
+               pos: [SHEET_W / 2 - EDGE_M - JOIN_COL / 2, SHEET_H / 2 - EDGE_M - 85] };
+  Object.assign(sc, secCut(sc));
+  if (sc.G.length) secs.push(sc);
+}
 function joinSecAuto(un) {
+  const mine = secs.filter(q => q.mk === un.u), out = q => !un.facs.some(f => f.fbox.containsPoint(q.a)) || !un.facs.some(f => f.fbox.containsPoint(q.b));
+  if (!mine.some(q => !out(q))) joinSecMid(un);
+  if (!mine.some(out)) joinSecEdge(un);
+}
+function joinSecMid(un) {
   const { R, U } = viewAxes();
   for (const [A, O] of [[U, R], [R, U]]) {
     for (const f of un.facs) {

@@ -437,3 +437,21 @@ html.draw body, html.draw.dlines body { background: transparent; color: var(--rb
 #dsyms button.sep { margin-right: 7px; }
 /* выбран инструмент — блоки листа не хватаются, щелчки идут инструменту */
 #dsvg.tooling .bh, #dsvg.tooling .vh, #dsvg.tooling .gr4, #dsvg.tooling [data-vw], #dsvg.tooling [data-vws], #dsvg.tooling [data-vg], #dsvg.tooling [data-vgs], #dsvg.tooling [data-b] { pointer-events: none !important; }
+
+/* перевірка відкривання — окошко как у нотаток */
+#hnote { display: none; position: fixed; z-index: 17; width: 380px; max-width: calc(100vw - 20px); max-height: 70vh; overflow: auto; background: rgba(255,255,255,.96);
+  border-radius: 10px; box-shadow: 0 4px 18px rgba(0,0,0,.18); padding: 6px; font-size: 13px; }
+.touch #hnote { width: auto; max-height: 45vh; }
+#hnote.show { display: block; }
+#hnote .nnh { display: flex; align-items: center; gap: 4px; position: sticky; top: 0; background: inherit; }
+#hnote .nnh span { flex: 1; text-align: center; font-weight: 600; }
+#hnote button.ic { padding: 4px 8px; line-height: 0; }
+#hnote button.ic.on { background: var(--accent); color: #fff; }
+#hnote .nnr { display: flex; gap: 8px; padding: 7px 6px; border-top: 1px solid #edf0f3; cursor: pointer; }
+#hnote .nnr:hover { background: var(--hover); }
+#hnote .nnr.on { background: #ffeaea; }
+#hnote .nnr i { flex: none; width: 22px; height: 22px; border-radius: 50%; color: #fff; font-style: normal; font-size: 12px; display: flex; align-items: center; justify-content: center; }
+#hnote .nnr p { margin: 0; white-space: pre-wrap; word-break: break-word; }
+#hnote .nmsg { padding: 8px 6px; color: var(--muted); font-size: 11.5px; border-top: 1px solid #edf0f3; }
+#card .mt { margin-top: 3px; white-space: pre-line; font-size: 12.5px; line-height: 1.35; }
+#hnote { border: 1px solid var(--line); border-left: 4px solid #d61f1f; box-sizing: border-box; }
