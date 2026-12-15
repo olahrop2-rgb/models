@@ -59,6 +59,7 @@ const ICON = {
   ortho: sv('<path d="M3 20V9h12v11zM3 9l5-5h12l-5 5M15 20l5-5V4"/>'),
   fit: sv('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><rect x="9" y="9" width="6" height="6"/>'),
   solid: sv('<rect x="4" y="4" width="16" height="16" rx="2" fill="currentColor" fill-opacity=".55"/>'),
+  mono: sv('<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 9.3h16M4 14.6h16" stroke-width="0"/><rect x="4" y="4" width="16" height="5.3" fill="currentColor" fill-opacity=".15" stroke="none"/><rect x="4" y="9.3" width="16" height="5.3" fill="currentColor" fill-opacity=".45" stroke="none"/><rect x="4" y="14.6" width="16" height="5.4" fill="currentColor" fill-opacity=".8" stroke="none"/>'),
   ghost: sv('<rect x="3" y="3" width="12" height="12" rx="2" fill="currentColor" fill-opacity=".2"/><rect x="9" y="9" width="12" height="12" rx="2" fill="currentColor" fill-opacity=".2"/>'),
   wire: sv(`<polygon points="${CT}"/><polygon points="${CF}"/><polygon points="${CR}"/><path d="M4 7.5l8 4.5M12 3v9" stroke-dasharray="2 2"/>`),
   hw: sv('<circle cx="12" cy="12" r="7"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/>'),
@@ -804,6 +805,7 @@ function initCube() {
     if (!cubeMoved) try { w.setPointerCapture(e.pointerId); } catch (er) {}
     cubeMoved = true; st = { x: e.clientX, y: e.clientY };
     if (view.strict) view.strict = false;
+    leaveStrict();
     orbit(dx * 1.6, dy * 1.6); place();
   });
   const end = () => { st = null; };
@@ -843,6 +845,9 @@ const setOn = (id, v) => $(id).classList.toggle('on', !!v);
 function setPersp(on) { view.persp = on; setIcon('bCam', on ? 'persp' : 'ortho'); place(); }
 // строгий вид (грань кубика): на телефоне не поворачивается — один палец двигает, два приближают;
 // обратно к вращению — потянуть кубик или «камера» → перспектива / без перспективы
+// Повернул модель из прямого вида — снова перспектива: вращать без перспективы (аксонометрией) нельзя, кнопку убрали
+// (Алексей 11.12). В кресленні вид свой — не трогаем.
+function leaveStrict() { if (drawOn) return; view.strict = false; if (!view.persp) setPersp(true); }
 function strictView(yaw, pitch) { view.strict = true; view.yaw = yaw; view.pitch = pitch; setPersp(false); if (drawOn) fitSheet(); else fitVisible(); }
 
 // точка под курсором на плоскости цели (для масштаба к курсору и сдвига)
@@ -1421,7 +1426,8 @@ function snapAt(cx, cy, radii, strict) {
 let rmode = 'easy';                                    // для заказчика по умолчанию — лёгкие размеры
 try { rmode = localStorage.getItem('viewerRMode2') || 'easy'; } catch (e) {}
 // грани, рёбра и точки слиты в один способ «міряти» (19.11) — запомненный старый способ открывается как он
-if (rmode === 'face' || rmode === 'edge' || rmode === 'point') rmode = 'meas';
+// «до стін» влит в «міряти» 11.12 — тоже
+if (rmode === 'face' || rmode === 'edge' || rmode === 'point' || rmode === 'wall') rmode = 'meas';
 let face1 = null, faceHov = null;
 const partDims = [];
 const PAR = 0.9995;                                   // «параллельно» — расхождение меньше 2°
@@ -1703,7 +1709,9 @@ function edgeClick(e, mouse) {
 let meas1 = null, measHov = null, mline = null;
 const MPAR = Math.sin(THREE.MathUtils.degToRad(2));      // ребро «параллельно грани» — до 2°
 const MNAME = { pt: 'кут', hole: 'центр отвору', edge: 'ребро', face: 'грань', round: 'кругла поверхня' };
-const mName = it => it.kind === 'pt' && it.hole ? MNAME.hole : MNAME[it.kind];
+const MROOM = { wall: 'стіна', floor: 'підлога', ceil: 'стеля', tile: 'плитка', glass: 'скло' };
+const mName = it => it.kind === 'room' ? (it.w.s ? MROOM[it.w.s.s.kind] || 'стіна' : 'лінія приміщення')
+  : it.kind === 'pt' && it.hole ? MNAME.hole : MNAME[it.kind];
 function straightView() {
   if (cam.isPerspectiveCamera) return null;
   const v = cam.getWorldDirection(new THREE.Vector3());
@@ -1738,7 +1746,13 @@ function measAt(cx, cy) {
   }
   // точка ребра — та, что под курсором (в перспективе середина по экрану — не середина в пространстве)
   if (e && near.d <= tight) return { kind: 'edge', p: near.q, e };
-  const h = pick(cx, cy);
+  // помещение (бывший способ «до стін», склеен с «міряти» 11.12 по замечанию менеджеров): линия «Слоя 0» рядом с курсором,
+  // иначе стена / пол / потолок / плитка / стекло, если они ближе к глазу, чем деталь под курсором. Линия, закрытая деталью
+  // (пол под шкафом), берётся, только если под курсором нет детали — иначе низ шкафа у пола не взять
+  const rl = roomLineAt(cx, cy, null), h = pick(cx, cy);
+  if (rl && (!h || pointVisible(rl.p))) return { kind: 'room', p: rl.p, w: { e: rl } };
+  const rs = roomSurfAt(cx, cy);
+  if (rs && (!h || rs.dist < h.distance - 1)) return { kind: 'room', p: rs.p, w: { s: rs } };
   if (!h || !h.face || !parts[h.object.userData.idx] || parts[h.object.userData.idx].isL) return null;
   if (curvedHit(h)) return { kind: 'round', p: h.point.clone() };
   const m = h.object, nl = h.face.normal.clone().normalize(), pl = m.worldToLocal(h.point.clone());
@@ -1751,10 +1765,26 @@ function measSame(a, b) {
   if (a.kind === 'pt') return a.p.distanceTo(b.p) < 0.5;
   if (a.kind === 'edge') return sameEdge(a.e, b.e);
   if (a.kind === 'face') return sameFace(a.f, b.f);
+  if (a.kind === 'room') return sameWall(a.w, b.w);
   return false;
+}
+// размер, где одно из взятых — помещение: грань детали / стена — тем же расчётом, что был у «до стін»; угол или ребро до
+// стены, пола, потолка — поперёк их плоскости (ребро — только вдоль неё); до линии помещения — только от грани или стены
+function measRoom(i1, i2) {
+  const r1 = i1.kind === 'room', r2 = i2.kind === 'room';
+  if (r1 && r2) return wallPair(i1.w, i2.w);
+  const rm = r1 ? i1 : i2, o = r1 ? i2 : i1;
+  if (o.kind === 'face') return wallPair({ f: o.f }, rm.w);
+  if (!rm.w.s) return { err: 'до лінії приміщення — від грані деталі або від стіни' };
+  const s = rm.w.s, n = s.n.clone();
+  if (o.kind === 'edge' && Math.abs(o.e.dir.dot(n)) >= WPAR) return { err: 'ребро не йде вздовж цієї поверхні — виберіть інше' };
+  const a = o.p.clone(), t = n.dot(s.p.clone().sub(a));
+  if (Math.abs(t) < 0.5) return { err: 'на самій поверхні — 0 мм' };
+  return { a, b: a.clone().addScaledVector(n, t), label: ROOM_LABEL[s.s.kind] || 'до стіни' };
 }
 // размер между двумя взятыми: { a, b } — концы размера, или { err } — почему нельзя
 function measCalc(i1, i2) {
+  if (i1.kind === 'room' || i2.kind === 'room') return measRoom(i1, i2);
   const V = straightView(), flat = w => V ? w.addScaledVector(V, -w.dot(V)) : w;
   const pl = [i1, i2].filter(i => i.kind === 'face'), ln = [i1, i2].filter(i => i.kind === 'edge');
   let a, w;
@@ -1777,6 +1807,7 @@ function measCalc(i1, i2) {
 }
 // подсветка взятого / того, что возьмётся; возвращает, чем её снять
 function measHL(it, col, first) {
+  if (it.kind === 'room') { const w = Object.assign({}, it.w); wallHL(w, col); return () => wallDrop(w); }
   if (it.kind === 'edge') { const e = { a: it.e.a, b: it.e.b, dir: it.e.dir }; edgeHL(e, col); return () => dropEdge(e); }
   if (it.kind === 'face') { const f = Object.assign({}, it.f); faceHL(f, col, first ? 0.45 : 0.35); return () => dropHL(f); }
   if (!first && col !== WBAD) return null;                  // точка под мышью — её показывает крестик (на телефоне — лупа)
@@ -1824,7 +1855,7 @@ function measClick(it, mouse) {
   const r = measCalc(meas1, it);
   if (r.err) { toast(r.err); return; }
   measClear();
-  const dm = addDim(r.a, r.b);
+  const dm = r.label ? addDim(r.a, r.b, { label: r.label }) : addDim(r.a, r.b);
   if (mouse && dm.axis) placing = { dm, base: r.a.clone().add(r.b).multiplyScalar(0.5) };
 }
 // ---------------- рулетка «до стін» ----------------
@@ -1837,8 +1868,7 @@ function measClick(it, mouse) {
 // Линия к плоскости наискосок (стена завалена) — размер до середины линии, то есть средний; погрешность до 10 мм
 // Алексея устраивает.
 const WPAR = Math.sin(THREE.MathUtils.degToRad(10));    // «примерно параллельно» — до 10°
-let wall1 = null, wallHov = null;
-const WOK = 0x1f9d3a, WBAD = 0xe0301e;
+const WBAD = 0xe0301e;
 const lineFits = (e, f) => Math.abs(e.dir.dot(f.n)) < WPAR;
 // линия помещения под курсором (fit — только подходящие); видимая — в первую очередь, но линия пола под шкафом
 // тоже берётся: за неё и меряют
@@ -1872,22 +1902,6 @@ function roomLineAt(cx, cy, fit) {
   for (const k of cand.slice(0, 20)) if (pointVisible(k.p)) return k;
   return cand[0];
 }
-// что под курсором: после плоскости — линия (любая: неподходящая горит красным), мимо линий — другая плоскость, ею
-// заменить первую; после линии — только плоскость; в начале — линия, если рядом, иначе плоскость
-// Поверхность помещения (стена, пол, потолок, плитка, стекло — 30.10) — большая мишень вместо тонкой линии: берётся, если она
-// ближе к смотрящему, чем грань детали под пальцем
-function wallAt(cx, cy) {
-  if (wall1 && (wall1.e || wall1.s)) {                      // после стены — деталь, другая стена или линия вдоль неё (проём двери, 30.10)
-    if (wall1.s) { const e = roomLineAt(cx, cy, null); if (e) return { e }; }   // после линии — деталь или стена
-    const f = faceAt(cx, cy), r = roomSurfAt(cx, cy);
-    if (r && (!f || r.dist < f.p.distanceTo(cam.position) - 1)) return { s: r };
-    return f ? { f } : null;
-  }
-  const e = roomLineAt(cx, cy, null); if (e) return { e };
-  const f = faceAt(cx, cy), r = roomSurfAt(cx, cy);
-  if (r && (!f || r.dist < f.p.distanceTo(cam.position) - 1)) return { s: r };
-  return f ? { f } : r ? { s: r } : null;
-}
 const sameWall = (p, q) => !!p && !!q && (p.f ? !!q.f && sameFace(p.f, q.f) : p.e ? !!q.e && sameEdge(p.e, q.e) : !!q.s && p.s.s === q.s.s);
 function wallHL(w, color) {
   if (w.f) faceHL(w.f, color, 0.35);
@@ -1898,102 +1912,45 @@ function wallHL(w, color) {
 function wallDrop(w) { if (!w) return; if (w.f) dropHL(w.f); else if (w.e) dropEdge(w.e); else if (w.hl) { w.hl.parent.remove(w.hl); w.hl.material.dispose(); w.hl = null; need(); } }
 // плоскость детали и поверхность помещения — параллельны (до 10°)
 const surfFits = (s, f) => Math.abs(s.n.dot(f.n)) > Math.cos(THREE.MathUtils.degToRad(10));
-// пара с первым указанием: годится (зелёный) / нет (красный); без первого — просто синим
-const wallFits = w => {
-  if (!wall1 || (wall1.f && w.f)) return true;
-  if (wall1.s && w.s) return surfFits(w.s, wall1.s);       // стена — стена: параллельны (до 10°)
-  if (!wall1.f && !w.f) return lineFits(wall1.e || w.e, wall1.s || w.s);   // стена — линия: линия вдоль стены (до 10°)
-  const f = wall1.f || w.f, o = wall1.f ? w : wall1;
-  return o.s ? surfFits(o.s, f) : lineFits(o.e, f);
-};
-function wallHover(cx, cy) {
-  const w = wallAt(cx, cy);
-  const ok = !!w && !sameWall(w, wall1);
-  const col = !ok ? 0 : !wall1 || (wall1.f && w.f) ? 0x2b6cb0 : wallFits(w) ? WOK : WBAD;
-  if (wallHov && !(ok && sameWall(wallHov, w) && wallHov.col === col)) { wallDrop(wallHov); wallHov = null; }
-  if (ok && !wallHov) { wallHov = w; w.col = col; wallHL(w, col); }
-  return w;
-}
-function wallHoverEnd() { wallDrop(wallHov); wallHov = null; }
-function clearWall1() { wallDrop(wall1); wall1 = null; showPending(); }
-// есть ли вообще линия помещения, до которой можно мерить от этой плоскости (подсвечивать их не надо — только проверить)
-function wallLinesFor(f) {
-  const A = new THREE.Vector3(), B = new THREE.Vector3();
-  for (const pr of parts) {
-    if (!pr.isL || !pr.g.visible) continue;
-    for (const ln of pr.g.children) {
-      if (!ln.isLineSegments) continue;
-      const pos = ln.geometry.attributes.position, mw = ln.matrixWorld;
-      for (let i = 0; i + 1 < pos.count; i += 2) {
-        A.fromBufferAttribute(pos, i).applyMatrix4(mw); B.fromBufferAttribute(pos, i + 1).applyMatrix4(mw);
-        if (A.distanceTo(B) < 1) continue;
-        if (lineFits({ dir: B.clone().sub(A).normalize() }, f)) return true;
-      }
-    }
-  }
-  return false;
-}
-// неподходящее второе указание — мигнуть им красным
-function wallFlashBad(w) { wallHL(w, WBAD); setTimeout(() => wallDrop(w), 900); }
-const WHINT = 'до стін: вкажіть площину деталі, потім стіну, підлогу, стелю або лінію приміщення (порядок будь-який)';
-function wallClick(w, mouse) {
-  if (!w) { if (wall1) { clearWall1(); $('st').textContent = WHINT; } return; }
-  if (sameWall(w, wall1)) return;
-  if (!wall1 || (wall1.f && w.f)) {                       // первое указание (или другая плоскость вместо первой)
-    clearWall1(); wall1 = w; wallHL(w, DIMC); showPending();
-    if (w.f) {
-      const anySurf = ROOM.surfs.some(s => s.g.visible && surfFits(s, w.f));
-      if (!anySurf && !wallLinesFor(w.f)) { toast('до цієї площини немає паралельної стіни чи лінії приміщення — вкажіть іншу площину'); clearWall1(); $('st').textContent = WHINT; return; }
-      $('st').textContent = 'до стін: вкажіть стіну, підлогу, стелю або лінію — зелена підходить, червона ні (порожнє місце — скинути)';
-    } else $('st').textContent = w.s ? 'до стін: вкажіть площину деталі, іншу стіну або лінію прорізу — зелена підходить, червона ні'
-                                     : 'до стін: вкажіть площину деталі або стіну — зелена підходить, червона ні (порожнє місце — скинути)';
-    return;
-  }
-  if (wall1.s && w.s) {                                      // стена — стена: ширина проёма; с перекосом — среднее по обеим стенам
-    if (!surfFits(w.s, wall1.s)) { if (w !== wallHov) wallFlashBad(w); toast('стіни не паралельні — ширини між ними немає, виберіть зелену'); return; }
+// Размер между деталью и помещением или между двумя частями помещения ({ f } — грань детали, { s } — стена / пол / потолок,
+// { e } — линия «Слоя 0»). Возвращает { a, b, label } или { err } — почему нельзя. Бывший способ «до стін», с 11.12 считает
+// его «міряти». Стена — стена: ширина проёма, с перекосом — среднее по обеим; стена — линия (проём двери без второй стены):
+// поперёк стены до середины линии; грань — поверхность: поперёк грани до её плоскости; грань — линия: до середины линии.
+function wallPair(w1, w2) {
+  if (w1.f && w2.f) return { err: 'дві грані деталей — це звичайний розмір' };
+  if (w1.s && w2.s) {
+    if (!surfFits(w2.s, w1.s)) return { err: 'стіни не паралельні — ширини між ними немає' };
     const cen = s => { const a = s.m.geometry.attributes.position, c = new THREE.Vector3(), v = new THREE.Vector3();
       for (let k = 0; k < a.count; k++) c.add(s.m.localToWorld(v.fromBufferAttribute(a, k)));
       return c.divideScalar(Math.max(1, a.count)); };
-    const s1 = wall1.s, s2 = w.s, n1 = s1.n.clone(), n2 = s2.n.clone();
+    const s1 = w1.s, s2 = w2.s, n1 = s1.n.clone(), n2 = s2.n.clone();
     const d1 = cen(s2.s).sub(s1.p).dot(n1), d2 = cen(s1.s).sub(s2.p).dot(n2), avg = (Math.abs(d1) + Math.abs(d2)) / 2;
-    clearWall1(); $('st').textContent = WHINT;
-    if (avg < 0.5) { toast('стіни на одній площині — 0 мм'); return; }
-    const a = s1.p.clone(), b = a.clone().addScaledVector(n1, Math.sign(d1) * avg);
-    const dm = addDim(a, b, { label: 'між стінами' });
-    if (mouse && dm.axis) placing = { dm, base: a.clone().add(b).multiplyScalar(0.5) };
-    return;
+    if (avg < 0.5) return { err: 'стіни на одній площині — 0 мм' };
+    const a = s1.p.clone();
+    return { a, b: a.clone().addScaledVector(n1, Math.sign(d1) * avg), label: 'між стінами' };
   }
-  if (!wall1.f && !w.f) {                                    // стена — линия (второй стены нет — проём двери): от стены поперёк неё до середины линии
-    const sw = wall1.s || w.s, e = wall1.e || w.e;
-    if (!lineFits(e, sw)) { if (w !== wallHov) wallFlashBad(w); toast('ця лінія не йде вздовж стіни — розміру до неї немає, виберіть зелену'); return; }
-    const n = sw.n.clone(), mid = e.a.clone().add(e.b).multiplyScalar(0.5), d = mid.sub(sw.p).dot(n);
-    clearWall1(); $('st').textContent = WHINT;
-    if (Math.abs(d) < 0.5) { toast('лінія на самій стіні — 0 мм'); return; }
-    const a = sw.p.clone(), b = a.clone().addScaledVector(n, d);
-    const dm = addDim(a, b, { label: 'між стінами' });
-    if (mouse && dm.axis) placing = { dm, base: a.clone().add(b).multiplyScalar(0.5) };
-    return;
+  if (!w1.f && !w2.f) {
+    if (w1.e && w2.e) return { err: 'дві лінії приміщення — вкажіть стіну або грань деталі' };
+    const sw = w1.s || w2.s, e = w1.e || w2.e;
+    if (!lineFits(e, sw)) return { err: 'ця лінія не йде вздовж стіни — розміру до неї немає' };
+    const n = sw.n.clone(), d = e.a.clone().add(e.b).multiplyScalar(0.5).sub(sw.p).dot(n);
+    if (Math.abs(d) < 0.5) return { err: 'лінія на самій стіні — 0 мм' };
+    const a = sw.p.clone();
+    return { a, b: a.clone().addScaledVector(n, d), label: 'між стінами' };
   }
-  const f = wall1.f || w.f, e = wall1.e || w.e, sw = wall1.s || w.s;
-  if (sw) {                                                  // до поверхности помещения: поперёк плоскости детали до её плоскости
-    if (!surfFits(sw, f)) { if (w !== wallHov) wallFlashBad(w); toast('ця поверхня не паралельна площині деталі — розміру до неї немає, виберіть зелену'); return; }
+  const f = w1.f || w2.f, e = w1.e || w2.e, sw = w1.s || w2.s;
+  if (sw) {
+    if (!surfFits(sw, f)) return { err: 'ця поверхня не паралельна грані деталі — розміру до неї немає' };
     const n = f.n.clone(), den = n.dot(sw.n), t = sw.p.clone().sub(f.p).dot(sw.n) / (Math.abs(den) < 1e-6 ? 1 : den);
-    clearWall1(); $('st').textContent = WHINT;
-    if (Math.abs(t) < 0.5) { toast('площина на самій поверхні — 0 мм'); return; }
-    const a = f.p.clone(), b = a.clone().addScaledVector(n, t);
-    const dm = addDim(a, b, { label: ROOM_LABEL[sw.s.kind] || 'до стіни' });
-    if (mouse && dm.axis) placing = { dm, base: a.clone().add(b).multiplyScalar(0.5) };
-    return;
+    if (Math.abs(t) < 0.5) return { err: 'грань на самій поверхні — 0 мм' };
+    const a = f.p.clone();
+    return { a, b: a.clone().addScaledVector(n, t), label: ROOM_LABEL[sw.s.kind] || 'до стіни' };
   }
-  if (!lineFits(e, f)) { if (w !== wallHov) wallFlashBad(w); toast('ця лінія не паралельна площині — розміру до неї немає, виберіть зелену'); return; }
-  // поперёк плоскости до середины линии; размер — от точки, где указана плоскость
-  const n = f.n.clone(), mid = e.a.clone().add(e.b).multiplyScalar(0.5), d = mid.sub(f.p).dot(n);
-  clearWall1(); $('st').textContent = WHINT;
-  if (Math.abs(d) < 0.5) { toast('площина на самій лінії — 0 мм'); return; }
-  const a = f.p.clone(), b = a.clone().addScaledVector(n, d), down = b.y - a.y;
-  const label = Math.abs(n.y) > 0.9 ? (down < 0 ? 'від підлоги' : 'до стелі') : 'до стіни';
-  const dm = addDim(a, b, { label });
-  if (mouse && dm.axis) placing = { dm, base: a.clone().add(b).multiplyScalar(0.5) };
+  if (!lineFits(e, f)) return { err: 'ця лінія не паралельна грані — розміру до неї немає' };
+  const n = f.n.clone(), d = e.a.clone().add(e.b).multiplyScalar(0.5).sub(f.p).dot(n);
+  if (Math.abs(d) < 0.5) return { err: 'грань на самій лінії — 0 мм' };
+  const a = f.p.clone(), b = a.clone().addScaledVector(n, d);
+  return { a, b, label: Math.abs(n.y) > 0.9 ? (b.y < a.y ? 'від підлоги' : 'до стелі') : 'до стіни' };
 }
 // ---------------- помещение: стены, пол, потолок из линий «Слоя 0» (Алексей 30.10) ----------------
 // Цвет линии — смысл (Проектирование\База знаний\reference_room_lines_colors.md): зелёный низ — чистовой пол, красный низ —
@@ -2802,18 +2759,14 @@ function easyPick(x, y) {
   easyStatic(h);
 }
 
-const RHINT = { easy: 'легкі розміри: торкніться полиці, стінки, дверцят або шухляди', meas: 'міряти: торкніться центру отвору, кута, ребра або грані', face: 'рулетка: торкніться грані деталі', edge: 'рулетка: торкніться ребра деталі', point: 'рулетка: вкажіть першу точку',
-  wall: WHINT,
+const RHINT = { easy: 'легкі розміри: торкніться полиці, стінки, дверцят або шухляди', meas: 'міряти: торкніться центру отвору, кута, ребра, грані, стіни чи підлоги', face: 'рулетка: торкніться грані деталі', edge: 'рулетка: торкніться ребра деталі', point: 'рулетка: вкажіть першу точку',
   gab: matchMedia('(pointer: coarse)').matches ? 'габарит: торкніться деталі; ще раз — збірна одиниця, далі — вища'
     : 'габарит: виділіть деталь; Tab — вище, Shift+Tab — нижче, Ctrl — додати деталь, Shift — збірна одиниця (ще раз — вища)' };
 function setRMode(m) {
   rmode = m; try { localStorage.setItem('viewerRMode2', m); } catch (e) {}
-  rp = []; clearFace1(); faceHoverEnd(); clearEdge1(); edgeHoverEnd(); clearWall1(); wallHoverEnd(); measClear(); measHoverEnd(); hideHover(); dropEasy();
+  rp = []; clearFace1(); faceHoverEnd(); clearEdge1(); edgeHoverEnd(); measClear(); measHoverEnd(); hideHover(); dropEasy();
   $('st').textContent = RHINT[m];
-  if (m === 'wall') {                                      // мерить не до чего, если линии помещения спрятаны или их нет
-    if (!showL) { showL = true; applyVis(); renderTree(); }
-    if (!parts.some(p => p.isL)) toast('у моделі немає ліній приміщення — міряти немає до чого');
-  }
+  if (m === 'meas' && !showL && parts.some(p => p.isL)) { showL = true; applyVis(); renderTree(); }   // «міряти» берёт и линии помещения — спрятаны, показать
   syncTools();
   if (ruler) cv.style.cursor = m === 'gab' ? '' : 'none';
   if (m === 'gab') gabShow();
@@ -2825,7 +2778,6 @@ function rulerPick(x, y, mouse) {
   if (rmode === 'meas') { measHoverEnd(); measClick(measAt(x, y), mouse); return; }
   if (rmode === 'face') { faceHoverEnd(); faceClick(faceAt(x, y), mouse); }
   else if (rmode === 'edge') { edgeHoverEnd(); edgeClick(edgeAt(x, y), mouse); }
-  else if (rmode === 'wall') { wallHoverEnd(); wallClick(wallAt(x, y), mouse); }
   else { const p = snapAt(x, y); if (!p) toast('точку не поставлено: поруч немає кута деталі чи центру отвору'); else addPoint(p, mouse); }
 }
 // ---------------- размеры ----------------
@@ -3003,9 +2955,9 @@ function addPoint(p, mouse) {
 }
 // первая точка и резиновая линия до курсора (на компьютере)
 let pend = null;
-function cancelPoint() { rp = []; clearFace1(); clearEdge1(); clearWall1(); measClear(); $('st').textContent = RHINT[rmode]; }
+function cancelPoint() { rp = []; clearFace1(); clearEdge1(); measClear(); $('st').textContent = RHINT[rmode]; }
 function showPending(hover) {
-  $('bUndo').style.display = ruler && (rp.length || face1 || edge1 || wall1 || meas1) ? '' : 'none';
+  $('bUndo').style.display = ruler && (rp.length || face1 || edge1 || meas1) ? '' : 'none';
   if (pend) { scene.remove(pend); pend = null; }
   if (!rp.length) { need(); return; }
   const pts = [rp[0], hover || rp[0]];
@@ -3020,7 +2972,7 @@ function showPending(hover) {
 }
 function clearDims() { while (dims.length) removeDim(dims[0]); rp = []; showPending(); }
 function stopRuler() {
-  ruler = false; rp = []; placing = null; dropEasy(); clearFace1(); faceHoverEnd(); clearEdge1(); edgeHoverEnd(); clearWall1(); wallHoverEnd(); measClear(); measHoverEnd(); showPending(); hideHover(); syncTools();
+  ruler = false; rp = []; placing = null; dropEasy(); clearFace1(); faceHoverEnd(); clearEdge1(); edgeHoverEnd(); measClear(); measHoverEnd(); showPending(); hideHover(); syncTools();
   cv.style.cursor = '';
   setOn('bRuler', false); $('st').textContent = ''; need();
   // рулетку погасили — размеры спрятаны до следующего включения (29.09); в кресленні размеры — часть листа, остаются
@@ -3050,7 +3002,7 @@ function hover(cx, cy) {
   }
   if (rmode !== 'point') {                                 // грани/рёбра: крестик на курсоре, под ним подсветка
     mk.classList.remove('snapped'); mk.style.left = cx + 'px'; mk.style.top = cy + 'px';
-    if (rmode === 'face') faceHover(cx, cy); else if (rmode === 'edge') edgeHover(cx, cy); else if (rmode === 'wall') wallHover(cx, cy);
+    if (rmode === 'face') faceHover(cx, cy); else if (rmode === 'edge') edgeHover(cx, cy);
     return;
   }
   const p = snapAt(cx, cy);
@@ -3093,10 +3045,11 @@ const touches = new Map();
 let tState = null, spin = null, pressTimer = null;
 function orbit(dx, dy) {
   view.yaw -= dx * 0.006;
-  // на телефоне снизу не заглянуть (чтобы пальцем случайно не перевернуть модель); пока включено «до стін» — можно,
+  // на телефоне снизу не заглянуть (чтобы пальцем случайно не перевернуть модель); пока включено «міряти» (с 11.12 в нём
+  // и бывшее «до стін») — можно,
   // иначе низ полки не указать (Алексей 28.10). Выключил, глядя снизу, — подняться можно, ниже нельзя, без рывка.
   // считается только при включённой рулетке: «до стін» запоминается и при выключенных размерах (бой 28.10)
-  const lo = !TOUCH || (ruler && rmode === 'wall') ? -Math.PI / 2 : Math.min(0, view.pitch);
+  const lo = !TOUCH || (ruler && rmode === 'meas') ? -Math.PI / 2 : Math.min(0, view.pitch);
   view.pitch = Math.max(lo, Math.min(Math.PI / 2, view.pitch + dy * 0.006));
 }
 // вращение вокруг точки P: вся камера поворачивается вокруг неё на тот же угол, что и взгляд (точка на экране стоит на месте)
@@ -3140,8 +3093,7 @@ function aimAt(x, y) {
   const mh = rmode === 'meas' ? measHover(x, y) : null;
   aim = mh ? { x, y, kind: 'meas', it: mh.it, p: mh.it && mh.it.kind === 'pt' ? mh.it.p : null }
       : rmode === 'face' ? { x, y, kind: 'face', f: faceHover(x, y) }
-      : rmode === 'edge' ? { x, y, kind: 'edge', e: edgeHover(x, y) }
-      : rmode === 'wall' ? { x, y, kind: 'wall', w: wallHover(x, y) } : { x, y, p: snapAt(x, y) };
+      : rmode === 'edge' ? { x, y, kind: 'edge', e: edgeHover(x, y) } : { x, y, p: snapAt(x, y) };
   rend.render(scene, cam);                                  // свежий кадр — сразу копируем из него кусок
   // круг 120 точек экрана (внутри 240 — для чёткости), увеличение 2,5
   const cw = rend.domElement.width / innerWidth, Z = 2.5, S = loupe.width, C = 120, k = S / C;
@@ -3179,11 +3131,10 @@ function isLand() { return innerWidth > innerHeight; }
 // отпустили палец: точка ставится; не поставилась — сказать почему (замечание 27.09: «ставятся не всегда»)
 function aimEnd(place, cancelled) {
   loupe.style.display = 'none';
-  const a = aim; aim = null; faceHoverEnd(); edgeHoverEnd(); wallHoverEnd(); measHoverEnd();
+  const a = aim; aim = null; faceHoverEnd(); edgeHoverEnd(); measHoverEnd();
   if (cancelled) toast('не поставлено: телефон перервав дотик — спробуйте ще раз, трохи далі від краю екрана');
   else if (place && a && a.kind === 'meas') measClick(a.it);
   else if (place && a && a.kind === 'face') faceClick(a.f);
-  else if (place && a && a.kind === 'wall') wallClick(a.w);
   else if (place && a && a.kind === 'edge') edgeClick(a.e);
   else if (place && a && !a.p) toast('точку не поставлено: поруч із пальцем немає кута деталі');
   else if (place && a) addPoint(a.p);
@@ -3273,7 +3224,7 @@ cv.addEventListener('pointerdown', e => {
     if (h && !toggleAt(h.object.userData.idx)) $('st').textContent = 'ця деталь нерухома';
   }
 });
-cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { hideHover(); faceHoverEnd(); edgeHoverEnd(); wallHoverEnd(); measHoverEnd(); } });
+cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { hideHover(); faceHoverEnd(); edgeHoverEnd(); measHoverEnd(); } });
 cv.addEventListener('pointercancel', e => { if (e.pointerType === 'touch') touchUp(e); });
 cv.addEventListener('pointermove', e => {
   if (e.pointerType === 'touch') { touchMove(e); return; }
@@ -3294,6 +3245,8 @@ cv.addEventListener('pointermove', e => {
   // креслення: лист двигается, не вращается; лист «свой» / металл — тоже и в цвете (Алексей 11.11: «один вращается, другой двигается»)
   if (drag.b === 0 && drawOn && (drawLines || metalCur !== null)) { panBy(dx, dy); place(); cv.style.cursor = 'grabbing'; }
   else if (drag.b === 0) {
+    if (view.strict && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 5) return;   // дрожь руки при щелчке не выводит из прямого вида
+    leaveStrict();
     const y0 = view.yaw, p0 = view.pitch;
     view.yaw -= dx * 0.006;
     view.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, view.pitch + dy * 0.006));
@@ -3318,7 +3271,7 @@ cv.addEventListener('pointerup', e => {
   if (drawOn && snapTool()) { if (d.b === 2) endTool(); else if (d.b === 0) toolClick(e.clientX, e.clientY); return; }
   if (drawOn && d.b === 0 && (selDim || selSec || selNote)) { selDim = selSec = selNote = null; drawOverlay(); }
   if (drawOn && PRESS.has(drawTool)) return;                // щелчок мимо модуля/проёма — ничего не выделяем
-  if (d.b === 2) { if (ruler && (rp.length || face1 || edge1 || wall1 || meas1)) cancelPoint(); return; }   // правая кнопка без сдвига — убрать первую точку
+  if (d.b === 2) { if (ruler && (rp.length || face1 || edge1 || meas1)) cancelPoint(); return; }   // правая кнопка без сдвига — убрать первую точку
   if (d.b !== 0) return;
   if (ruler && rmode !== 'gab') {                           // «габарит» — щелчок выделяет, как без рулетки (с Ctrl)
     if (placing) { finishPlacing(); return; }
@@ -3373,7 +3326,7 @@ addEventListener('keydown', e => {
   if (e.key === 'Delete') hideSel();
   if (e.key === 'Escape') {
     if (placing) { placing.dm.off.set(0, 0, 0); buildDim(placing.dm); updRuler(); finishPlacing(); need(); return; }
-    if (ruler && (rp.length || face1 || edge1 || wall1 || meas1)) { cancelPoint(); return; }
+    if (ruler && (rp.length || face1 || edge1 || meas1)) { cancelPoint(); return; }
     stopRuler(); clearSel();
   }
 });
@@ -3395,8 +3348,57 @@ function mode(m) {
   }
   for (const l of hidEdges) l.visible = m === 3 && !l.userData.mark;
   for (const p of parts) if (p.dHid) for (const l of p.dHid) l.visible = m === 3;
-  setIcon('bMode', ['solid', 'ghost', 'wire'][m - 1]);
+  monoApply(m === 4);
+  setIcon('bMode', ['solid', 'ghost', 'wire', 'mono'][m - 1]);
   need();
+}
+// «монохром» (Алексей 11.12, понравилось у FurniDraft): сплошной вид, но детали серые — светлота серого от настоящего цвета
+// детали (белый корпус — светло-серый, тёмный дуб — тёмно-серый), рисунок текстуры убран. Материал детали меняется на месте
+// (подсветка выделения / поиска / заметок его подменяет и возвращает — так он остаётся серым и после них), прежние цвет и
+// картинка лежат в userData.mono0. Средний цвет картинки считает видеокарта (256 проб), картинка не догрузилась — средний
+// серый, счёт в консоли.
+const MONO = { on: false, avg: new Map(), rt: null, sc: null, cm: null, mat: null };
+function texAvg(tx) {
+  if (MONO.avg.has(tx)) return MONO.avg.get(tx);
+  const im = tx.image; if (!im || !(im.width > 0)) return null;
+  if (!MONO.rt) {
+    MONO.rt = new THREE.WebGLRenderTarget(1, 1);
+    MONO.mat = new THREE.ShaderMaterial({ uniforms: { t: { value: null } }, depthTest: false, depthWrite: false, toneMapped: false,
+      vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: 'uniform sampler2D t;\nvoid main() { vec3 s = vec3(0.0);\nfor (int i = 0; i < 16; i++) for (int j = 0; j < 16; j++) s += texture2D(t, vec2((float(i) + 0.5) / 16.0, (float(j) + 0.5) / 16.0)).rgb;\ngl_FragColor = vec4(s / 256.0, 1.0); }' });
+    MONO.sc = new THREE.Scene(); const q = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), MONO.mat); q.frustumCulled = false; MONO.sc.add(q);
+    MONO.cm = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  }
+  MONO.mat.uniforms.t.value = tx;
+  const prev = rend.getRenderTarget(), px = new Uint8Array(4);
+  rend.setRenderTarget(MONO.rt); rend.render(MONO.sc, MONO.cm); rend.readRenderTargetPixels(MONO.rt, 0, 0, 1, 1, px); rend.setRenderTarget(prev);
+  const c = new THREE.Color(px[0] / 255, px[1] / 255, px[2] / 255);   // уже линейный (картинка sRGB раскодирована при чтении)
+  MONO.avg.set(tx, c); return c;
+}
+function monoApply(on) {
+  if (on === MONO.on) return;
+  MONO.on = on;
+  const seen = new Set(); let n = 0, miss = 0;
+  for (const p of parts) {
+    if (p.isL) continue;
+    for (const x of p.meshes) {
+      const mt = x.userData.noteMat || x.userData.findMat || x.userData.mat || x.material;
+      if (!mt || !mt.color || seen.has(mt)) continue; seen.add(mt);
+      if (on) {
+        if (mt.userData.mono0) continue;
+        mt.userData.mono0 = { c: mt.color.clone(), map: mt.map || null };
+        const c = mt.color.clone();
+        if (mt.map) { const a = texAvg(mt.map); if (a) c.multiply(a); else { c.multiplyScalar(0.45); miss++; } }
+        const lin = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        const s = lin <= 0.0031308 ? lin * 12.92 : 1.055 * Math.pow(lin, 1 / 2.4) - 0.055;   // светлота как видит глаз
+        const g = 0.3 + 0.62 * Math.min(1, s);                     // ни чёрного, ни белого: от тёмно- до светло-серого
+        mt.color.setRGB(g, g, g, THREE.SRGBColorSpace); mt.map = null; mt.needsUpdate = true; n++;
+      } else if (mt.userData.mono0) {
+        mt.color.copy(mt.userData.mono0.c); mt.map = mt.userData.mono0.map; delete mt.userData.mono0; mt.needsUpdate = true; n++;
+      }
+    }
+  }
+  console.log('монохром ' + (on ? 'увімкнено' : 'вимкнено') + ': матеріалів ' + n + (miss ? ', картинка ще не завантажилась у ' + miss + ' (взято середній сірий)' : ''));
 }
 // Найденная поиском деталь (Алексей 30.10: «блеклая, непонятно где»): модель — полупрозрачно, деталь — сплошной оранжевой,
 // без света (свет у сцены яркий — светлая деталь и так почти белая, подкраска в ней тонула) и видна сквозь остальные.
@@ -3453,6 +3455,7 @@ function modeItems() {
     { icon: 'solid', label: 'суцільно', on: curMode === 1, act: () => mode(1) },
     { icon: 'ghost', label: 'напівпрозоро', on: curMode === 2, act: () => mode(2) },
     { icon: 'wire', label: 'лінії', on: curMode === 3, act: () => mode(3) },
+    { icon: 'mono', label: 'монохром', on: curMode === 4, act: () => mode(4) },
   ];
   if (SERVICE) it.push('-',
     { icon: 'hw', label: 'фурнітура', on: showF, keep: true, act: () => { showF = !showF; applyVis(); renderTree(); } },
@@ -3464,8 +3467,9 @@ function modeItems() {
 }
 function camItems() {
   return [
+    // «без перспективи» (аксонометрия) убрана — Алексей 11.12, лишняя кнопка; прямые виды кубика остаются без перспективы,
+    // «перспектива» возвращает к обычному вращению
     { icon: 'persp', label: 'перспектива', on: view.persp, act: () => { view.strict = false; setPersp(true); } },
-    { icon: 'ortho', label: 'без перспективи', on: !view.persp, act: () => { view.strict = false; setPersp(false); } },
     '-',
     { icon: 'fit', label: 'вписати', act: fitVisible },
   ];
@@ -4024,7 +4028,8 @@ function ledFacing(s) {
       for (let i = 0; i < P.count; i++) { s.p.g.worldToLocal(q.g.localToWorld(v.fromBufferAttribute(P, i))); const r = v.clone().sub(s.ctr), a = r.dot(s.dir);
         if (a >= s.lo - 5 && a <= s.hi + 5 && Math.abs(r.dot(side)) < 40 && Math.abs(r.dot(s.n)) < 60) out.push(r); } }
     return out; };
-  if (s.chunk) {
+  if (s.keepN) { /* направление уже выбрано по соседним кускам той же ленты (ledPrepare) */ }
+  else if (s.chunk) {
     const lp = nearPts(lens);
     if (lp.length) { const m = lp.reduce((a, r) => a + r.dot(s.n), 0) / lp.length; if (Math.abs(m) > 0.3) { if (m < 0) s.n.negate(); } else { const up = near(1), dn = near(-1); if (up < dn) s.n.negate(); } }
     else { const up = near(1), dn = near(-1); if (up < dn) s.n.negate(); }
@@ -4064,6 +4069,22 @@ function ledGlowTex() {
 function ledPrepare() {
   if (LED.ready) return; LED.ready = true;
   LED.strips.forEach(ledFacing);
+  // кусок изогнутой ленты светит туда же, куда соседние куски той же ленты: на тугой дуге у пола (002_1, R80) линза
+  // захватывала точки соседней части дуги, и один кусок разворачивался в тело — «фонарь» в нержавейку (Алексей 15.12)
+  const byTape = new Map(); for (const s of LED.strips) if (s.chunk) (byTape.get(s.p) || byTape.set(s.p, []).get(s.p)).push(s);
+  for (const cs of byTape.values()) {
+    if (cs.length < 3) continue;
+    // куски по порядку вдоль ленты: от крайнего (дальнего от середины) — к ближайшему следующему
+    const mid = cs.reduce((v, c) => v.add(c.ctr), new THREE.Vector3()).divideScalar(cs.length);
+    const chain = [cs.reduce((a, c) => c.ctr.distanceTo(mid) > a.ctr.distanceTo(mid) ? c : a)], left = new Set(cs); left.delete(chain[0]);
+    while (left.size) { const last = chain[chain.length - 1]; let nx = null; for (const c of left) if (!nx || c.ctr.distanceTo(last.ctr) < nx.ctr.distanceTo(last.ctr)) nx = c; chain.push(nx); left.delete(nx); }
+    // опора — самый длинный кусок (прямой участок, линза решает надёжно); дальше в обе стороны: соседние куски дуги
+    // поворачивают плавно, свет соседа не может смотреть в обратную сторону
+    const k0 = chain.reduce((b, c, i) => c.len > chain[b].len ? i : b, 0), flip = [];
+    const pass = (from, to, st) => { for (let i = from; i !== to; i += st) { const c = chain[i], p = chain[i - st]; if (c.n.dot(p.n) < -0.2) { c.n.negate(); flip.push(c); } } };
+    pass(k0 + 1, chain.length, 1); pass(k0 - 1, -1, -1);
+    for (const c of flip) { c.keepN = true; ledFacing(c); console.warn('подсветка: кусок ленты развёрнут по соседям', c.ctr.toArray().map(v => Math.round(v)).join(',')); }
+  }
   // линза — полупрозрачная часть светильника, или с самой маленькой глубиной по свету, если прозрачной нет
   for (const s of LED.strips) s.lens = s.fix.flatMap(q => q.meshes).filter(m => m.material.transparent || /линз/i.test(String(parts[m.userData.idx].n)));
   LED.simple = TOUCH && !ledCanBake();
@@ -10722,8 +10743,7 @@ function syncTools() {
     if (drawOn) chip(ICON.ruler, 'вимкнути рулетку', stopRuler);
     // способ рулетки: лёгкие размеры (для заказчика, по умолчанию), грани, рёбра, точки
     chip(ICON.easy, 'легкі розміри: комірка, дверцята, шухляда', () => setRMode('easy'), 'mini' + (rmode === 'easy' ? ' on' : ''));
-    chip(ICON.meas, 'міряти: центр отвору, кут, ребро або грань — до будь-чого з них', () => setRMode('meas'), 'mini' + (rmode === 'meas' ? ' on' : ''));
-    chip(ICON.wall, 'до стін: від площини деталі до лінії підлоги або стіни', () => setRMode('wall'), 'mini' + (rmode === 'wall' ? ' on' : ''));
+    chip(ICON.meas, 'міряти: центр отвору, кут, ребро, грань, а також стіна, підлога, стеля — до будь-чого з них', () => setRMode('meas'), 'mini' + (rmode === 'meas' ? ' on' : ''));
     chip(ICON.gab, 'габарит виділеного: ширина, висота, глибина', () => setRMode('gab'), 'mini' + (rmode === 'gab' ? ' on' : ''));
     if (dims.length) chip(ICON.trash, 'стерти всі розміри', () => { clearDims(); partDims.length = 0; easyDims.length = 0; gabDims.length = 0; }, 'mini');
   }
@@ -10821,7 +10841,7 @@ function loop() {
   .then(data => {
     M = data; build(); try { buildRoom(); } catch (e) { console.warn('помещение не построилось:', e && e.message); } for (const p of parts) if (p.isF) for (const l of drawEdgesFor(p)) l.visible = true;   // рёбра фурнитуры видны в 3D сразу
     wire(); wireLayout(); applyVis(); layout(); fitVisible(); cutHolesSoon();
-    window.__viewer = { parts, animNode, M, dims, addDim, drawerDims, easyPick, easyCell, tubeDims, openTarget, pick, blockersOf, poseAll, toggleAt, scopeIds, boxOf, isTube, toWorld, clearDims, root, partsUnder, dragDim, THREE, snapAt, pointVisible, picks, nodes, NCNT, REP, rootKids, selectPart, toggleOne, shiftPick, stepSel, tapPick, asmChain, hideSel, showAll, upLevel, downLevel, effVisible, selGab, gabShow, gabDims, setRMode, frameNodeFor, setDraw, buildSVG, sheetRect, autoDims, fitSheet, fitView, setTool, toolClick, toolHover, drawUndo, drawRedo, gabCommit, dragDimTo, CUT, ROOM, roomSurfAt, wallHover, wallClick, wallAt, roomLineAt, get wall1() { return wall1; }, get wallHov() { return wallHov; }, pdOpen, pdClose, pdPick, pdS, findByNum, goPart, linkOf, get PD() { return PD; }, get drawN() { return drawN; }, get selDim() { return selDim; }, set selDim(v) { selDim = v; }, get drawOn() { return drawOn; }, get ruler() { return ruler; }, get selSet() { return selSet; }, get selMany() { return selMany; }, get selOne() { return selOne; }, get selNode() { return selNode; }, get cam() { return cam; }, get placing() { return placing; }, get rp() { return rp; } };   // для проверки из консоли
+    window.__viewer = { parts, animNode, M, dims, addDim, drawerDims, easyPick, easyCell, tubeDims, openTarget, pick, blockersOf, poseAll, toggleAt, scopeIds, boxOf, isTube, toWorld, clearDims, root, partsUnder, dragDim, THREE, snapAt, pointVisible, picks, nodes, NCNT, REP, rootKids, selectPart, toggleOne, shiftPick, stepSel, tapPick, asmChain, hideSel, showAll, upLevel, downLevel, effVisible, selGab, gabShow, gabDims, setRMode, frameNodeFor, setDraw, buildSVG, sheetRect, autoDims, fitSheet, fitView, setTool, toolClick, toolHover, drawUndo, drawRedo, gabCommit, dragDimTo, CUT, ROOM, roomSurfAt, roomLineAt, measAt, measClick, wallPair, get meas1() { return meas1; }, pdOpen, pdClose, pdPick, pdS, findByNum, goPart, linkOf, get PD() { return PD; }, get drawN() { return drawN; }, get selDim() { return selDim; }, set selDim(v) { selDim = v; }, get drawOn() { return drawOn; }, get ruler() { return ruler; }, get selSet() { return selSet; }, get selMany() { return selMany; }, get selOne() { return selOne; }, get selNode() { return selNode; }, get cam() { return cam; }, get placing() { return placing; }, get rp() { return rp; } };   // для проверки из консоли
     $('load').remove(); loop();
   })
   .catch(err => { $('load').textContent = 'Не вдалося відкрити модель: ' + err.message; });
