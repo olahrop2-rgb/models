@@ -577,6 +577,7 @@ function build() {
     parts.push(rec);
     if (chainA.length) { grp.matrixAutoUpdate = false; moving.push(rec); }
   });
+  kinApply();
   poseAll();
   initLevels();
 
@@ -619,12 +620,284 @@ function build() {
   document.title = M.title || 'Перегляд виробу';
 }
 
+// >>> КИНЕМАТИКА (вшито из 50_веб_просмотрщик\кинематика.js — править там)
+// ---------------- справжня кінематика петель і підйомників ----------------
+// Базис крутит каждое звено равномерно: закрыто и открыто верны, середина — нет (рычаги расходятся с фасадом). Здесь по осям
+// звеньев самой модели узнаётся механизм (по расстояниям между осями и углам, не по имени) и считается настоящий ход: у каждого
+// звена — своя доля поворота на каждый момент открывания (n.kin). Начало и конец — ровно как в Базисе.
+// НОВЫЙ МЕХАНИЗМ = строка в KIN_LIB: оси звеньев закрыто [x, y], углы со знаком, чем звенья сцеплены. Этот текст вшит в app.js
+// между метками «КИНЕМАТИКА» (правится здесь, вшивает вшить_кинематику.js; проверка — проверка_кинематики.js).
+// n: [родитель (−1 — корпус), x, y, угол°]. pins: [звено, звено, x, y] — общий шарнир; без x, y — точка сама находится как
+// единственная, совпадающая у обоих звеньев закрыто и открыто. rods: [звено, x, y, звено, x, y] — тяга, в модели не нарисованная.
+// like — свой второй рычаг неизвестен, ход взять у названного. main — путь до фасада; drive — звено, которое идёт равномерно (нет — равномерно поворачивается фасад).
+const KIN_LIB = [
+  { name: 'Blum CLIP 110', main: [0, 1], n: [[-1, 4.18, 26.44, -62.41], [0, -2.30, 11.14, 172.41]], rods: [[-1, -4.11, 36.00, 1, -6.90, 15.94]] },
+  // «реверс»: на месте чашка, едет плечо — тот же четырёхзвенник наизнанку
+  { name: 'Blum CLIP 110 реверс', main: [0, 1], n: [[-1, -2.30, 11.14, -172.41], [0, 4.18, 26.44, 62.41]], rods: [[-1, -6.90, 15.94, 1, -4.11, 36.00]] },
+  { name: 'Blum 120 (HF)', main: [0, 1], n: [[-1, 191.77, 189.78, 61.63], [0, 207.25, 195.80, -142]], rods: [[-1, 182.47, 196.98, 1, 202.97, 199.18]] },
+  { name: 'Blum CLIP 95', main: [0, 1], n: [[-1, 10.18, 25.13, -55.21], [0, -3.50, 10.30, 150.21], [-1, -2.79, 35.94, -29.04]], pins: [[2, 1]] },
+  // петля холодильника MODUL: второй рычаг в модели не нарисован, осей нет — ход по образцу CLIP 95 (то же устройство, 18,7 вместо 20,2)
+  { name: 'Blum MODUL 95 (за зразком CLIP 95)', main: [0, 1], n: [[-1, 9.434, 23.289, -54.1], [0, -3.244, 9.545, 150]], like: 'Blum CLIP 95' },
+  { name: 'Blum CLIP 155', main: [0, 1, 2], n: [[-1, 48, 10.45, 120.8], [0, 70.223, 29.805, -112.75], [1, -3.198, -5.5, 147.08], [-1, 1.68, 4.867, 128.79], [3, 28.36, 50.525, -96.24]],
+    pins: [[1, 3, 22.185, 25.058], [2, 4, -1.998, 18.151]] },
+  { name: 'Blum CLIP 110 тонка', main: [0, 2, 3], n: [[-1, 10.805, 10.902, 126.52], [0, 35.125, 43.335, -107.038], [0, 29.391, 26.2, -116.21], [2, 4.8, 7.0, 99.69], [-1, 48, 10.45, 108.739]],
+    pins: [[4, 2], [3, 1]] },
+  { name: 'Hettich KAMAT', main: [1, 3, 4], n: [[-1, 6.51, 7.34, 86.84], [-1, 27.06, 16.51, 78.38], [1, 26.0, 92.23, -93.2], [1, 33.85, 56.17, -101.22], [3, 8.49, 22.36, 137.63]],
+    pins: [[0, 3, 20.82, 42.45], [2, 4, 8.4, 52.71]] },
+  { name: 'AIR 105', main: [0, 1], n: [[-1, -13.82, 37.66, 39.7], [0, 4.47, 9.79, -147], [-1, 1.14, 46.48, 22.4]], pins: [[2, 1]] },
+  { name: 'AVENTOS HK top', main: [0, 1, 2], n: [[-1, 166, 137, -81], [0, 71.9, 107.1, 84.45], [1, 132.9, 173.1, -100.74], [0, 106.6, 112.1, 86.75]],
+    pins: [[3, 2, 162.8, 179.5]], rods: [[-1, 172.2, 178.0, 3, 121.6, 148.1]] },
+  // у HS фасад в Базисе едет на трёх условных осях; настоящее — четырёхзвенник calc: плечо, большое звено (несёт фасад), малое.
+  // body: звено модели ← звено calc целиком; side: звено модели ← доля звена calc
+  { name: 'AVENTOS HS top', main: [0, 1, 2], n: [[-1, 147, 148, -130], [0, -191, 543, 30], [1, -59.47, -562.97, 23.0927], [-1, 147, 148, -130, 'leaf'], [-1, 153.6, 175.7, -137.82, 'leaf']],
+    calc: { name: 'AVENTOS HS top, четырёхзвенник', main: [0, 1], drive: 0, n: [[-1, 147, 148, -130], [0, -5.9, 79.8, 53.0927], [-1, 153.6, 175.7, -137.82]], pins: [[2, 1, -5.6, 126.3]] }, body: { 2: 1 }, side: { 3: 0, 4: 2 } },
+];
+const KIN_N = 60, KIN_RAD = Math.PI / 180;
+// плоское движение: {c, s, x, y}: точка → поворот (c, s) + сдвиг (x, y)
+const kinRot = (px, py, a) => { const c = Math.cos(a), s = Math.sin(a); return { c, s, x: px - c * px + s * py, y: py - s * px - c * py }; };
+const kinMul = (A, B) => ({ c: A.c * B.c - A.s * B.s, s: A.s * B.c + A.c * B.s, x: A.c * B.x - A.s * B.y + A.x, y: A.s * B.x + A.c * B.y + A.y });
+const kinInv = A => ({ c: A.c, s: -A.s, x: -A.c * A.x - A.s * A.y, y: A.s * A.x - A.c * A.y });
+const kinPt = (A, x, y) => [A.c * x - A.s * y + A.x, A.s * x + A.c * y + A.y];
+const KIN_ID = { c: 1, s: 0, x: 0, y: 0 };
+// звено: {p, x, y} поворот на q рад или {p, dx, dy} сдвиг на q мм; положения всех звеньев при параметрах q
+function kinPoses(nodes, q) {
+  const P = [];
+  for (let i = 0; i < nodes.length; i++) {          // родитель всегда раньше ребёнка
+    const n = nodes[i], own = n.dx !== undefined ? { c: 1, s: 0, x: n.dx * q[i], y: n.dy * q[i] } : kinRot(n.x, n.y, q[i]);
+    P.push(n.p < 0 ? own : kinMul(P[n.p], own));
+  }
+  return P;
+}
+// Гаусс–Ньютон: параметры q, невязки f(q) → q, при которых невязки нули (или наименьшие)
+function kinNewton(q, f) {
+  const n = q.length; let r = f(q), e = Math.hypot(...r);
+  for (let it = 0; it < 40 && e > 1e-9; it++) {
+    const J = []; for (let j = 0; j < n; j++) { const h = 1e-6, q2 = q.slice(); q2[j] += h; const r2 = f(q2); J.push(r2.map((v, i) => (v - r[i]) / h)); }
+    const A = []; for (let a = 0; a < n; a++) { A.push([]); for (let b = 0; b < n; b++) { let s = 0; for (let i = 0; i < r.length; i++) s += J[a][i] * J[b][i]; A[a].push(s + (a === b ? 1e-9 * (1 + s) : 0)); } let g = 0; for (let i = 0; i < r.length; i++) g -= J[a][i] * r[i]; A[a].push(g); }
+    for (let a = 0; a < n; a++) {
+      let m = a; for (let b = a + 1; b < n; b++) if (Math.abs(A[b][a]) > Math.abs(A[m][a])) m = b;
+      [A[a], A[m]] = [A[m], A[a]]; if (Math.abs(A[a][a]) < 1e-18) return null;
+      for (let b = 0; b < n; b++) if (b !== a) { const k = A[b][a] / A[a][a]; for (let c = a; c <= n; c++) A[b][c] -= k * A[a][c]; }
+    }
+    const d = A.map((row, a) => row[n] / row[a]);
+    let k = 1, q2, r2, e2;
+    for (; k > 1e-3; k /= 2) { q2 = q.map((v, i) => v + k * d[i]); r2 = f(q2); e2 = Math.hypot(...r2); if (e2 < e) break; }
+    if (!(e2 < e)) break;
+    const gain = e - e2; q = q2; r = r2; e = e2; if (gain < 1e-12) break;
+  }
+  return { q, e };
+}
+// общая точка двух звеньев, совпадающая закрыто и открыто
+function kinPole(A, B) {
+  const a = A.c - B.c, b = -(A.s - B.s), x = B.x - A.x, y = B.y - A.y, d = a * a + b * b;
+  return d < 1e-9 ? null : [(a * x - b * y) / d, (a * y + b * x) / d];
+}
+// условия сцепки → невязки при положениях звеньев P
+function kinLoops(T, nodes, end) {
+  const L = [], E = kinPoses(nodes, end);
+  for (const p of T.pins || []) { const xy = p.length > 2 ? [p[2], p[3]] : kinPole(E[p[0]], E[p[1]]); if (!xy) return null; L.push({ i: p[0], j: p[1], xy }); }
+  for (const r of T.rods || []) L.push({ i: r[0], a: [r[1], r[2]], j: r[3], b: [r[4], r[5]], l: Math.hypot(r[4] - r[1], r[5] - r[2]) });
+  return P => { const o = []; for (const c of L) {
+    if (c.xy) { const u = kinPt(P[c.i], ...c.xy), v = kinPt(P[c.j], ...c.xy); o.push(u[0] - v[0], u[1] - v[1]); }
+    else { const u = c.i < 0 ? c.a : kinPt(P[c.i], ...c.a), v = c.j < 0 ? c.b : kinPt(P[c.j], ...c.b); o.push(Math.hypot(u[0] - v[0], u[1] - v[1]) - c.l); } } return o; };
+}
+// ход механизма из справочника до полного поворота фасада total (рад, со знаком справочника): таблица долей по звеньям
+const kinMemo = new Map();
+function kinSolve(T, total) {
+  if (T.like) T = KIN_LIB.find(x => x.name === T.like);
+  const key = T.name + '|' + total.toFixed(3); if (kinMemo.has(key)) return kinMemo.get(key);
+  const nodes = T.n.map(v => ({ p: v[0], x: v[1], y: v[2] })), end0 = T.n.map(v => v[3] * KIN_RAD), loops = kinLoops(T, nodes, end0);
+  const SUB = 6, tab = [nodes.map(() => 0)]; let q = nodes.map(() => 0), prev = q, bad = 0;
+  for (let s = 1; s <= KIN_N * SUB && loops; s++) {
+    const t = s / (KIN_N * SUB), dr = T.drive !== undefined ? v => v[T.drive] - t * end0[T.drive] : v => T.main.reduce((a, i) => a + v[i], 0) - t * total;
+    const R = kinNewton(q.map((v, i) => 2 * v - prev[i]), v => [...loops(kinPoses(nodes, v)), 20 * dr(v)]);
+    if (!R || R.e > 1e-3 || R.q.some((v, i) => Math.abs(v - q[i]) > 0.35)) { bad = t; break; }
+    prev = q; q = R.q; if (s % SUB === 0) tab.push(q);
+  }
+  const res = !loops || bad ? { bad: bad || 1 } : { tab, end: q };
+  kinMemo.set(key, res); return res;
+}
+// ---- модель: узлы {id, p (id подвижного родителя или null), a, ang, d, c, at (место деталей узла), name} → каждому узнанному — kin (доли) или path
+function kinBuild(nodes) {
+  const log = { solved: {}, follow: 0, twin: 0, fail: [], plain: {} }, by = {}; nodes.forEach(n => { by[n.id] = n; n.kids = []; });
+  nodes.forEach(n => { n.par = n.p === null || n.p === undefined ? null : by[n.p]; if (n.par) n.par.kids.push(n); n.rot = Math.abs(n.ang) > 0.001; });
+  const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  // точка оси берётся там, где сама деталь (at): ось с наклоном в доли градуса за 3 м до начала координат уводит на миллиметры
+  nodes.forEach(n => { if (n.rot && n.at) { const k = dot([0, 1, 2].map(i => n.at[i] - n.c[i]), n.a); n.c = n.c.map((v, i) => v + k * n.a[i]); } });
+  // плоскость поворота вдоль оси z: свои координаты [x, y], правый винт
+  const frame = z => { const h = Math.abs(z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], k = dot(h, z); let e = h.map((v, i) => v - k * z[i]); const l = Math.hypot(...e); e = e.map(v => v / l);
+    const f = [z[1] * e[2] - z[2] * e[1], z[2] * e[0] - z[0] * e[2], z[0] * e[1] - z[1] * e[0]]; return { z, e, f, at: c => [dot(c, e), dot(c, f)] }; };
+  const inPlane = (n, F) => n.rot ? Math.abs(dot(n.a, F.z)) > 0.9998 : Math.abs(dot(n.a, F.z)) < 0.02;
+  const sAng = (n, F) => n.ang * (dot(n.a, F.z) > 0 ? 1 : -1);
+  const node2 = (n, F, p) => { if (n.rot) { const c = F.at(n.c); return { p, x: c[0], y: c[1] }; } const a = F.at(n.a); return { p, dx: a[0], dy: a[1] }; };
+  const limOf = (n, F) => n.rot ? sAng(n, F) : n.d;
+  const chainOf = n => { const o = []; for (let c = n; c; c = c.par) o.unshift(c); return o; };
+  const put = (n, k, why) => { n.kin = k; n.why = why; };
+  const kOf = (n, t) => { if (!n.kin) return t; const u = t * KIN_N, i = Math.min(KIN_N - 1, Math.floor(u)); return n.kin[i] + (n.kin[i + 1] - n.kin[i]) * (u - i); };
+  // собственное движение узла на шаге s в плоскости F, с учётом посчитанного хода
+  const own2 = (n, F, s) => { const v = node2(n, F, -1), q = limOf(n, F) * kOf(n, s / KIN_N); return v.dx !== undefined ? { c: 1, s: 0, x: v.dx * q, y: v.dy * q } : kinRot(v.x, v.y, q); };
+  const run2 = (ch, F, s) => ch.reduce((M, n) => kinMul(M, own2(n, F, s)), KIN_ID);
+  // звено, едущее не по дуге: path[s] = [угол, сдвиг своей оси x, y] в плоскости F; начало и конец — ровно как в Базисе
+  const setPath = (n, F, G, c, W) => {
+    const lim = limOf(n, F); let pa = 0;
+    const P = G.map(g => { const p = kinPt(g, c[0], c[1]), x = p[0] - c[0], y = p[1] - c[1]; let a = Math.atan2(g.s, g.c); while (a - pa > Math.PI) a -= 2 * Math.PI; while (a - pa < -Math.PI) a += 2 * Math.PI; pa = a; return W ? [a, W.c * x - W.s * y, W.s * x + W.c * y] : [a, x, y]; });
+    const E = P[KIN_N].slice(); n.path = P.map((v, s) => [v[0] + (lim - E[0]) * s / KIN_N, v[1] - E[1] * s / KIN_N, v[2] - E[2] * s / KIN_N]); n.F = F; n.kin = null; return Math.max(Math.abs(E[0] - lim) * 400, Math.hypot(E[1], E[2]));
+  };
+  const leaders = [];                                // движение фасада: {F, ch, root, at}
+  // 1) справочник: цепочка main, потом остальные звенья того же механизма
+  for (const n0 of nodes) {
+    if (!n0.rot || n0.kin || n0.path) continue;
+    let best = null;
+    for (const T of KIN_LIB) {
+      const m0 = T.n[T.main[0]], F = frame(n0.a.map(v => v * (Math.sign(n0.ang) || 1) * Math.sign(m0[3])));
+      const tryChain = (ch) => {
+        const k = ch.length;
+        if (k === T.main.length) {
+          const total = ch.reduce((a, n) => a + sAng(n, F), 0), S = kinSolve(T.calc || T, total); if (S.bad) { if (!best) best = { bad: T.name }; return; }
+          let err = 0, off = ch.length > 1 ? Math.abs(Math.hypot(T.n[T.main[0]][1] - T.n[T.main[1]][1], T.n[T.main[0]][2] - T.n[T.main[1]][2]) - Math.hypot(...[0, 1].map(i => F.at(ch[0].c)[i] - F.at(ch[1].c)[i]))) : 0; ch.forEach((n, i) => { err = Math.max(err, Math.abs((T.calc ? T.n[T.main[i]][3] * KIN_RAD : S.end[T.main[i]]) - sAng(n, F))); });
+          const sc = err / KIN_RAD + off * 2;                // углы и расстояние между осями вместе: ближайший механизм
+          if (err < 3.5 * KIN_RAD && (!best || best.bad || sc < best.sc)) best = { T, F, ch, S, sc };
+          return;
+        }
+        const q = T.n[T.main[k]], r = T.n[T.main[k - 1]], last = ch[k - 1], want = T.main.slice(0, k).map(i => Math.hypot(T.n[i][1] - q[1], T.n[i][2] - q[2]));
+        for (const c of last.kids) {
+          if (!c.rot || c.kin || c.path || !inPlane(c, F) || Math.sign(sAng(c, F)) !== Math.sign(q[3])) continue;
+          const p = F.at(c.c), tol = T.main.length === 2 ? 1.9 : Math.max(0.6, 0.003 * want[k - 1]);   // в старых петлях оси промахнуты до 1,5 мм
+          if (ch.every((b, i) => { const w = F.at(b.c); return Math.abs(Math.hypot(p[0] - w[0], p[1] - w[1]) - want[i]) < tol; })) tryChain(ch.concat(c));
+        }
+      };
+      tryChain([n0]);
+    }
+    if (!best) continue;
+    if (best.bad) { log.fail.push(one2(n0) + ' — ' + best.bad); continue; }
+    const { T, F, ch, S } = best, endOf = i => T.calc ? T.n[i][3] * KIN_RAD : S.end[i];
+    const frac = i => { if (T.calc) { if (T.side[i] === undefined) return S.tab.map((v, s) => s / KIN_N); i = T.side[i]; } return S.tab.map(v => v[i] / S.end[i]); };
+    const done = {}; ch.forEach((n, i) => { put(n, frac(T.main[i]), T.name); done[T.main[i]] = [n]; });
+    log.solved[T.name] = (log.solved[T.name] || 0) + 1;
+    // перенос справочник → модель по первым двум осям; остальные звенья — по месту оси и углу
+    const a = T.n[T.main[0]], b = T.n[T.main[1]], A = F.at(ch[0].c), B = F.at(ch[1].c), w = Math.atan2(B[1] - A[1], B[0] - A[0]) - Math.atan2(b[2] - a[2], b[1] - a[1]), W = { c: Math.cos(w), s: Math.sin(w) };
+    const map = (x, y) => [A[0] + W.c * (x - a[1]) - W.s * (y - a[2]), A[1] + W.s * (x - a[1]) + W.c * (y - a[2])];
+    if (T.body) {                                    // звено целиком по настоящему: собственное движение = (внешние условные)⁻¹ · настоящее
+      const i = T.main[T.main.length - 1], nd = T.n.map(v => ({ p: v[0], x: v[1], y: v[2] })), cn = T.calc.n.map(v => ({ p: v[0], x: v[1], y: v[2] }));
+      setPath(ch[ch.length - 1], F, S.tab.map((q, s) => kinMul(kinInv(kinPoses(nd, T.n.map(v => v[3] * KIN_RAD * s / KIN_N))[nd[i].p]), kinPoses(cn, q)[T.body[i]])), [nd[i].x, nd[i].y], W);
+    }
+    T.n.forEach((v, i) => {
+      if (done[i]) return; done[i] = [];
+      const P = map(v[1], v[2]), pool = v[0] < 0 ? nodes.filter(x => x.par === ch[0].par) : [].concat(...(done[v[0]] || []).map(x => x.kids));
+      for (const x of pool) {
+        if (x.kin || !x.rot || !inPlane(x, F) || (v[4] === 'leaf' && x.kids.length)) continue;
+        const p = F.at(x.c); if (Math.hypot(p[0] - P[0], p[1] - P[1]) > 1.2 || Math.abs(sAng(x, F) - endOf(i)) > 3.5 * KIN_RAD) continue;
+        put(x, frac(i), T.name); done[i].push(x);
+      }
+    });
+    if (!T.body) leaders.push({ F, ch, root: ch[0].par, cup: ch[ch.length - 1] });
+  }
+  // 2) складной фасад HF: верхний идёт по петлям, нижний и рычаг сцеплены: рычаг [уголок, блок [монтажка]], монтажка — на нижнем фасаде
+  for (const n0 of nodes) {
+    if (n0.kin || !n0.rot || n0.kids.length < 2) continue;
+    const n2 = n0.kids.find(k => k.rot && !k.kin && k.kids.length), n1 = n0.kids.find(k => k.rot && !k.kin && k !== n2 && !k.kids.length), n3 = n2 && n2.kids.find(k => k.rot && !k.kin); if (!n1 || !n3) continue;
+    for (const L of leaders) {
+      if (L.root !== n0.par || !inPlane(n0, L.F)) continue;
+      const F = L.F, qs = L.cup.kids.filter(k => k.rot && (!k.kin || k.why === 'AVENTOS HF top') && inPlane(k, F)); if (!qs.length) continue;
+      const E3 = run2([n0, n2, n3], F, KIN_N), hit = qs.find(k => kinNear(E3, run2(L.ch.concat(k), F, KIN_N), F.at(n3.c))); if (!hit) continue;
+      const N = [n0, n1, n2, n3], nd = [node2(n0, F, -1), node2(n1, F, 0), node2(n2, F, 0), node2(n3, F, 2)], end = N.map(n => limOf(n, F)).concat(limOf(hit, F));
+      const Pe = kinPoses(nd, end), K2 = kinPole(Pe[1], Pe[3]), K = F.at(n3.c), H = F.at(hit.c); if (!K2) continue;
+      const tab = [end.map(() => 0)], EQ = run2(L.ch.concat(hit), F, KIN_N); let q = tab[0], prev = q, ok = true;
+      for (let s = 1; s <= KIN_N && ok; s++) {
+        const U = run2(L.ch, F, s);
+        const R = kinNewton(q.map((v, i) => 2 * v - prev[i]), v => { const P = kinPoses(nd, v), G = kinFix(kinMul(U, kinRot(H[0], H[1], v[4])), EQ, E3, K, s / KIN_N), a = kinPt(P[3], K[0], K[1]), b = kinPt(G, K[0], K[1]), u = kinPt(P[1], ...K2), w = kinPt(P[3], ...K2);
+          return [a[0] - b[0], a[1] - b[1], 100 * (P[3].c * G.s - P[3].s * G.c), u[0] - w[0], u[1] - w[1]]; });
+        if (!R || R.e > 0.05 || R.q.some((v, i) => Math.abs(v - q[i]) > 0.5)) ok = false; else { prev = q; q = R.q; tab.push(q); }
+      }
+      if (!ok || q.some((v, i) => Math.abs(v - end[i]) > 2.6 * KIN_RAD)) { log.fail.push(one2(n0) + ' — HF'); continue; }
+      const fr = i => tab.map(v => v[i] / q[i]); N.forEach((n, i) => put(n, fr(i), 'AVENTOS HF top'));
+      for (const k of qs) if (!k.kin && kinNear(own2(k, F, KIN_N), own2(hit, F, KIN_N), K)) put(k, fr(4), 'AVENTOS HF top');
+      log.solved['AVENTOS HF top'] = (log.solved['AVENTOS HF top'] || 0) + 1; break;
+    }
+  }
+  // 3) двойники: та же ось, тот же угол / ход — тот же закон (цилиндр Kraby рядом со своим же рычагом, механизм рядом с рычагом)
+  const twins = () => { for (let more = true; more;) { more = false; for (const n of nodes) {
+    if (n.kin || n.path || (n.par && !n.par.kin)) continue;
+    const m = nodes.find(x => { if (!x.kin || x.rot !== n.rot || !!x.par !== !!n.par) return false;
+      const z = dot(x.a, n.a); if (Math.abs(z) < 0.9995) return false;
+      if (x.par && x.par !== n.par && !(x.par.kin && x.par.kin.every((v, i) => Math.abs(v - n.par.kin[i]) < 1e-6))) return false;
+      if (!n.rot) return z > 0 && Math.abs(x.d - n.d) < 3;
+      const v = [0, 1, 2].map(i => x.c[i] - n.c[i]), k = dot(v, n.a); return Math.abs(x.ang - n.ang * Math.sign(z)) < 0.012 && Math.hypot(...v.map((c, i) => c - k * n.a[i])) < 3.5; });
+    if (m) { put(n, m.kin, m.why); log.twin++; more = true; }
+  } } };
+  twins();
+  // 4) ведомые: цепочка, чей конец закрыто и открыто совпадает с фасадом на петлях (рычаг HK-XS, Kraby, фасад одним блоком), едет с ним
+  for (const n of nodes) {
+    if (n.kin || n.path) continue; const ch = chainOf(n); if (ch.some(x => x.kin || x.path)) continue;
+    const L = leaders.find(l => !l.root && ch.every(x => inPlane(x, l.F)) && kinNear(run2(ch, l.F, KIN_N), run2(l.ch, l.F, KIN_N), l.F.at(n.rot ? n.c : ch[0].c))); if (!L) continue;
+    const F = L.F, nd = ch.map((x, i) => node2(x, F, i - 1)), end = ch.map(x => limOf(x, F)), K = F.at(n.rot ? n.c : ch[0].c), last = ch.length - 1;
+    const sl = end.map((v, i) => nd[i].dx !== undefined ? 0.01 : 1), tab = [end.map(() => 0)]; let q = tab[0], prev = q, ok = ch.length >= 3, worst = 0; const GE = run2(L.ch, F, KIN_N), EE = run2(ch, F, KIN_N);
+    for (let s = 1; s <= KIN_N && ok; s++) {
+      const G = kinFix(run2(L.ch, F, s), GE, EE, K, s / KIN_N), R = kinNewton(q.map((v, i) => (2 * v - prev[i]) * sl[i]), v => { const P = kinPoses(nd, v.map((x, i) => x / sl[i]))[last], a = kinPt(P, K[0], K[1]), b = kinPt(G, K[0], K[1]); return [a[0] - b[0], a[1] - b[1], 100 * (P.s * G.c - P.c * G.s)]; });
+      if (!R) { ok = false; break; } worst = Math.max(worst, R.e); prev = q; q = R.q.map((v, i) => v / sl[i]); tab.push(q);
+      if (worst > 1.5) ok = false;
+    }
+    if (ok && !q.some((v, i) => Math.abs(v - end[i]) > (nd[i].dx !== undefined ? 3 : 3 * KIN_RAD))) ch.forEach((x, i) => put(x, tab.map(v => v[i] / q[i]), 'за фасадом'));
+    else if (ch.length === 1) {                      // фасад одним блоком: движение целиком — с петель (угол и путь точки на оси)
+      const G = []; for (let s = 0; s <= KIN_N; s++) G.push(run2(L.ch, F, s));
+      setPath(n, F, G, F.at(n.c)); n.why = 'за петлями';
+    } else { log.fail.push(one2(n) + ' — не тягнеться за фасадом (' + worst.toFixed(1) + ')'); continue; }
+    log.follow++;
+  }
+  twins();
+  for (const n of nodes) if (!n.kin && !n.path && n.rot) { const k = one2(n); log.plain[k] = (log.plain[k] || 0) + 1; }
+  function one2(n) { return (n.name || '?') + ' ' + (Math.abs(n.ang) / KIN_RAD).toFixed(1) + '°'; }
+  return log;
+}
+// одно и то же движение? (углы и путь двух точек)
+// в моделях рычаг и фасад иногда промахнуты на 3 мм и 3° — это всё ещё один механизм; промах разносится по ходу, концы — как в Базисе
+function kinNear(A, B, p) {
+  if (Math.abs(A.c * B.s - A.s * B.c) > 0.07 || A.c * B.c + A.s * B.s < 0) return false;
+  const a = kinPt(A, ...p), b = kinPt(B, ...p); return Math.hypot(a[0] - b[0], a[1] - b[1]) < 4;
+}
+// движение G, подправленное так, чтобы в конце точка K и угол были как у E (доля t поправки)
+function kinFix(G, GE, E, K, t) {
+  const a = kinPt(GE, ...K), b = kinPt(E, ...K), g = kinPt(G, ...K), w = Math.atan2(E.s * GE.c - E.c * GE.s, E.c * GE.c + E.s * GE.s) * t, R = kinRot(g[0], g[1], w), M = kinMul(R, G);
+  return { c: M.c, s: M.s, x: M.x + (b[0] - a[0]) * t, y: M.y + (b[1] - a[1]) * t };
+}
+// узлы движения из выгрузки → расчёт хода; что не узнано, крутится равномерно, как в Базисе (список — в консоли)
+let KIN_LOG = null;
+function kinApply() {
+  if (/[?&]kin=0/.test(location.search)) return;       // для сравнения со старым равномерным ходом
+  try {
+    const at = {}, par = {}, v = new THREE.Vector3();
+    for (const pr of moving) {
+      const b = new THREE.Box3(); for (const m of pr.meshes) { const g = m.geometry; if (!g.boundingBox) g.computeBoundingBox(); const q = g.boundingBox.clone(); if (m.parent !== pr.g) q.applyMatrix4(m.parent.matrix); b.union(q); }
+      const has = !b.isEmpty(); if (has) b.getCenter(v);
+      pr.chainA.forEach((id, k) => { par[id] = k ? pr.chainA[k - 1] : null; if (has) { const a = at[id] = at[id] || [0, 0, 0, 0]; a[0] += v.x; a[1] += v.y; a[2] += v.z; a[3]++; } });
+    }
+    const list = Object.keys(par).map(id => { const n = animNode[id], p = at[id]; return { id: +id, p: par[id], a: n.a.toArray(), ang: n.ang, d: n.d, c: n.c.toArray(), at: p && p.slice(0, 3).map(x => x / p[3]), name: M.names[id] }; });
+    KIN_LOG = kinBuild(list);
+    for (const n of list) {
+      const t = animNode[n.id];
+      if (n.kin) t.kin = n.kin;
+      else if (n.path) { t.path = n.path; t.pc = new THREE.Vector3(...n.c); t.pz = new THREE.Vector3(...n.F.z); t.pe = new THREE.Vector3(...n.F.e); t.pf = new THREE.Vector3(...n.F.f); }
+      t.why = n.why;
+    }
+    if (list.length) console.log('кинематика: ' + JSON.stringify(KIN_LOG.solved) + ', за фасадом ' + KIN_LOG.follow + ', двойников ' + KIN_LOG.twin + '; равномерно: ' + (Object.keys(KIN_LOG.plain).map(k => k + ' ×' + KIN_LOG.plain[k]).join('; ') || 'нет'));
+    if (KIN_LOG.fail.length) console.warn('кинематика не сошлась, ход равномерный: ' + KIN_LOG.fail.join('; '));
+  } catch (e) { console.warn('кинематика: ошибка, ход равномерный — ' + (e && e.message)); for (const id in animNode) { delete animNode[id].kin; delete animNode[id].path; } }
+}
+// доля поворота звена (или его путь) в момент t 0…1
+function kinAt(tab, t) { const u = Math.max(0, Math.min(1, t)) * KIN_N, i = Math.min(KIN_N - 1, Math.floor(u)), k = u - i, a = tab[i], b = tab[i + 1]; return Array.isArray(a) ? a.map((v, j) => v + (b[j] - v) * k) : a + (b - a) * k; }
+// <<< КИНЕМАТИКА
+
 // ---------------- движение: у каждого звена своя дуга, звено внутри звена складывается ----------------
 // Замер diag_14: «всё открыто» = внешнее ∘ … ∘ внутреннее, каждое снято при закрытых остальных, 0 мм.
 const ONE = new THREE.Vector3(1, 1, 1);
 function screwMatrix(n) {
-  const q = new THREE.Quaternion().setFromAxisAngle(n.a, n.ang * n.t);
-  const p = n.c.clone().sub(n.c.clone().applyQuaternion(q)).addScaledVector(n.a, n.d * n.t);
+  if (n.path) {                                        // звено едет не по дуге (фасад за петлями, HS)
+    const w = kinAt(n.path, n.t), q = new THREE.Quaternion().setFromAxisAngle(n.pz, w[0]);
+    return new THREE.Matrix4().compose(n.pc.clone().sub(n.pc.clone().applyQuaternion(q)).addScaledVector(n.pe, w[1]).addScaledVector(n.pf, w[2]), q, ONE);
+  }
+  const k = n.kin ? kinAt(n.kin, n.t) : n.t;
+  const q = new THREE.Quaternion().setFromAxisAngle(n.a, n.ang * k);
+  const p = n.c.clone().sub(n.c.clone().applyQuaternion(q)).addScaledVector(n.a, n.d * k);
   return new THREE.Matrix4().compose(p, q, ONE);
 }
 function poseAll() {
