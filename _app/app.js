@@ -90,6 +90,7 @@ const ICON = {
   note: sv('<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4M8 11h8M8 14.5h8M8 18h5"/>'),
   // перевірка відкривання: дверцята з дугою ходу і знаком оклику
   hod: sv('<path d="M4 3v18M4 3l8 3v15l-8 0"/><path d="M14 5a12 12 0 0 1 6 9" stroke-dasharray="2 2"/><path d="M19 17v1.5M19 21v.2"/>'),
+  zv: sv('<path d="M4 4h16v12H10l-5 4v-4H4z"/><path d="M12 7v4M12 13.2v.2"/>'),
   prev: sv('<path d="M15 5l-7 7 7 7"/>'),
   next: sv('<path d="M9 5l7 7-7 7"/>'),
   list: sv('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2" fill="currentColor"/><circle cx="4.5" cy="12" r="1.2" fill="currentColor"/><circle cx="4.5" cy="18" r="1.2" fill="currentColor"/>'),
@@ -110,6 +111,7 @@ const BTN_ICON = {
   bRuler: ['ruler', 'рулетка'], bUndo: ['undo', 'скасувати точку (Esc, права кнопка)'],
   bDims: ['dims', 'розміри: коротко — сховати/показати, довго — видалити всі'],
   bDraw: ['sheet', 'креслення: кадри для звіту'],
+  bZv: ['zv', 'зауваження до деталей'],
   bFind: ['find', 'знайти деталь за номером'],
 };
 // Фурнитура, профили, линии — служебное, заказчику не показываем. Видно, когда проигрыватель открыт
@@ -143,17 +145,20 @@ document.body.insertAdjacentHTML('beforeend', `
 <div id="hint"><b>Як дивитися</b>
   <p>☝ один палець — обертати</p><p>✌ два пальці — наблизити й зсунути</p>
   <p>👆 торкнутися дверцят або шухляди — відкрити / закрити</p><p>✋ потримати палець на деталі — що це за деталь</p>
+  <p>💬 бачите помилку — потримайте палець на деталі й натисніть «зауваження»: скажіть голосом або напишіть</p>
   <p>📏 рулетка: торкніться грані, потім паралельної їй — розмір між ними; потримайте палець — лупа</p>
   <p>📱 iPhone: «Поділитися» → «На екран „Додому“» — модель відкриватиметься на весь екран, без рядка браузера</p>
   <small>торкніться, щоб закрити</small></div>
 <div id="nfind"><div class="nfr"><input id="nq" type="search" inputmode="numeric" autocomplete="off" placeholder="номер деталі, напр. 225"><button id="nx" class="ic"></button></div><div id="nres"></div></div>
 <div id="nnote"><div class="nnh"><button id="nnPrev" class="ic"></button><span id="nnK"></span><button id="nnNext" class="ic"></button><button id="nnList" class="ic"></button><button id="nnX" class="ic"></button></div><div id="nnCur"></div><div id="nnAll"></div></div><div id="nmarks"></div>
+<div id="zv"><div class="zvh"><b id="zvT"></b><button id="zvX" class="ic"></button></div><div id="zvOld"></div><div class="zvr"><button id="zvMic"></button><button id="zvEar"></button></div><textarea id="zvTxt" rows="3" maxlength="4000" placeholder="або напишіть текстом"></textarea><input id="zvWho" maxlength="80" autocomplete="name" placeholder="хто ви (ім’я)"><button id="zvOk">зберегти</button><small>зауваження побачить лише конструктор</small></div>
 <div id="hnote"><div class="nnh"><button id="hnPrev" class="ic"></button><span id="hnK"></span><button id="hnNext" class="ic"></button><button id="hnList" class="ic"></button><button id="hnX" class="ic"></button></div><div id="hnCur"></div><div id="hnAll"></div></div>
 <div id="pdw"><canvas id="pdc"></canvas><div class="pdh"><div class="pdn"><b></b><small></small></div><button id="pdFlip" class="ic"></button><button id="pdClr" class="ic"></button><button id="pdX" class="ic"></button></div><div class="pdt"></div></div>
 <div id="bar">
   <button id="bShowAll" style="display:none">показати все</button>
   <button id="bMode">вигляд</button><button id="bCam">камера</button><button id="bFac" style="display:none">фасади</button>
   <button id="bRuler">рулетка</button><button id="bUndo" style="display:none" title="Прибрати поставлену першу точку (Esc, права кнопка)">скасувати точку</button><button id="bDims" style="display:none" title="Коротко — сховати/показати, довго — видалити всі">розміри</button>
+  <button id="bZv" style="display:none">зауваження</button>
   <button id="bFind">пошук</button>
   <button id="bRoom" style="display:none">кімната</button><button id="bLed" style="display:none">світло</button><input id="ledK" type="range" min="10" max="100" value="60" style="display:none;width:110px" title="яскравість підсвітки">
   <button id="bDraw" style="display:none">креслення</button>
@@ -1392,6 +1397,7 @@ function paint() {
   const bs = d.querySelectorAll('.cbtn button');
   bs[0].onclick = () => hideSel();
   bs[1].onclick = () => { isolateSel(); clearSel(); fitVisible(); };
+  zvCardBtn(d);
   const ba = d.querySelector('.cbtn .add'); if (ba) ba.onclick = e => { e.stopPropagation(); addMode = !addMode; ba.classList.toggle('on', addMode); };
   const bp = d.querySelector('.cbtn .pd'); if (bp) bp.onclick = e => { e.stopPropagation(); pdOpen(one); };
   const bu = d.querySelector('.cbtn .url'); if (bu) bu.onclick = e => { e.stopPropagation(); window.open(url, '_blank', 'noopener'); };
@@ -3695,7 +3701,7 @@ function findOff() {
 // окошке «вигляд» (заказчик туда не полезет, монтажнику показать) — пункт есть, только если в выгрузке заметки есть.
 // Включил: модель полупрозрачная, детали с заметками — оранжевые сквозь всё, на них номера; панель — текст заметки,
 // ◀ ▶ по очереди, «список» — все сразу. Касание детали с заметкой — её заметка в панели.
-const NOTE = { on: false, list: [], cur: -1, set: new Set(), prev: 1 };
+const NOTE = { on: false, list: [], cur: -1, set: new Set(), prev: 1, base: [], src: 'n' };
 const NOTE_MAT = new THREE.MeshBasicMaterial({ color: 0xff7a00, side: THREE.DoubleSide, depthTest: false, depthWrite: false, transparent: true, opacity: 0.85 });
 const NOTE_CUR = new THREE.MeshBasicMaterial({ color: 0xc81e00, side: THREE.DoubleSide, depthTest: false, depthWrite: false, transparent: true, opacity: 1 });   // текущая — темнее и поверх
 function setIcon(id, key) { const b = $(id); if (b) b.innerHTML = ICON[key]; }
@@ -3734,8 +3740,8 @@ function modeItems() {
     { icon: 'hw', label: 'фурнітура', on: showF, keep: true, act: () => { showF = !showF; applyVis(); renderTree(); } },
     { icon: 'prof', label: 'профілі', on: showB, keep: true, act: () => { showB = !showB; applyVis(); renderTree(); } },
     { icon: 'lines', label: 'відрізки', on: showL, keep: true, act: () => { showL = !showL; applyVis(); renderTree(); } });
-  if (NOTE.list.length) it.push('-', { icon: 'note', label: 'нотатки (' + NOTE.list.length + ')', on: NOTE.on, act: () => noteSet(!NOTE.on) });
-  if (moving.length) { if (!NOTE.list.length) it.push('-'); it.push({ icon: 'hod', label: 'перевірка відкривання', on: HOD.on, act: () => hodSet(!HOD.on) }); }
+  if (NOTE.base.length) it.push('-', { icon: 'note', label: 'нотатки (' + NOTE.base.length + ')', on: NOTE.on && NOTE.src === 'n', act: () => { const was = NOTE.on && NOTE.src === 'n'; if (NOTE.on) noteSet(false); if (!was) { NOTE.src = 'n'; NOTE.list = NOTE.base; noteSet(true); } } });
+  if (moving.length) { if (!NOTE.base.length) it.push('-'); it.push({ icon: 'hod', label: 'перевірка відкривання', on: HOD.on, act: () => hodSet(!HOD.on) }); }
   return it;
 }
 function camItems() {
@@ -3847,7 +3853,7 @@ function wire() {
     b.addEventListener('pointerleave', () => clearTimeout(t));
     b.addEventListener('contextmenu', e => { e.preventDefault(); clearTimeout(t); clearDims(); }); }
   $('bShowAll').onclick = showAll;
-  wireHintFade(); wireFind(); wirePd(); wireFull(); wireLed(); wireRoom(); wireNotes(); wireHod();
+  wireHintFade(); wireFind(); wirePd(); wireFull(); wireLed(); wireRoom(); wireNotes(); wireHod(); zvStart();
   // какая это модель и когда выгружена — одной строкой вверху структуры (на экране места не занимает; Алексей 30.10)
   { const t = /^\d{4}-\d\d-\d\d \d\d:\d\d/.test(M.date || '') ? new Date(M.date.replace(' ', 'T') + 'Z') : null;   // выгрузка пишет время по Гринвичу
     const z = n => String(n).padStart(2, '0');
@@ -4743,7 +4749,7 @@ function noteBuild() {
     add(nn[k], idx, (M.names[id] || '(без назви)') + (M.ndes && M.ndes[id] ? ' · № ' + M.ndes[id] : ''), 'n', id);
   }
   parts.forEach((p, i) => { const t = M.objs[i] && M.objs[i].nt; if (t) add(t, [i], (p.n || '(без назви)') + (p.d ? ' · № ' + p.d : ''), 'p', i); });
-  NOTE.list = L;
+  NOTE.base = NOTE.list = L;
 }
 function noteLook(on) {
   NOTE.set.forEach(i => {
@@ -4765,7 +4771,7 @@ function noteSet(on) {
     noteLook(true); mode(2);
     $('nnote').classList.add('show'); noteRender();
   } else {
-    NOTE.on = false; noteLook(false); mode(NOTE.prev);
+    NOTE.on = false; noteLook(false); mode(NOTE.prev); setOn('bZv', false); if (NOTE.src === 'z') ZV_PLAY.pause();
     $('nnote').classList.remove('show'); $('nmarks').replaceChildren();
   }
   need();
@@ -4784,7 +4790,7 @@ function noteGo(k) {
     const sz = b.getSize(V3()); b.expandByScalar(Math.max(250, Math.max(sz.x, sz.y, sz.z) * 0.35));
     fitBox(b);
   }
-  noteRender();
+  noteRender(); if (n.z && n.z.voice) zvPlay(n.z);
 }
 // касание / щелчок по детали при включённых заметках: её заметка (самая узкая — деталь раньше блока) в панели
 function notePick() {
@@ -4795,21 +4801,22 @@ function notePick() {
     const hit = selNode !== null ? (n.kind === 'n' && n.ref === selNode) : n.idx.includes(selSet[0]);
     if (hit && n.idx.length < bn) { best = k; bn = n.idx.length; }
   });
-  if (best >= 0 && best !== NOTE.cur) { NOTE.cur = best; noteRender(); }
+  if (best >= 0 && best !== NOTE.cur) { NOTE.cur = best; noteRender(); const z = NOTE.list[best].z; if (z && z.voice) zvPlay(z); }
 }
 function noteRender() {
   const L = NOTE.list, k = NOTE.cur, cur = $('nnCur'), all = $('nnAll');
-  $('nnK').textContent = k >= 0 ? (k + 1) + ' / ' + L.length : 'нотатки: ' + L.length;
+  $('nnK').textContent = k >= 0 ? (k + 1) + ' / ' + L.length : (NOTE.src === 'z' ? 'зауваження: ' : 'нотатки: ') + L.length;
   const row = (n, j) => {
     const r = document.createElement('div'); r.className = 'nnr' + (j === k ? ' on' : '');
     r.innerHTML = '<i></i><div><p></p><span></span></div>';
     r.children[0].textContent = j + 1; r.querySelector('p').textContent = n.text; r.querySelector('span').textContent = n.title;
     r.onclick = e => { e.stopPropagation(); noteGo(j); };
+    if (n.z) zvRow(r, n);
     return r;
   };
   cur.replaceChildren(); all.replaceChildren();
   if (k >= 0 && !NOTE.all) cur.appendChild(row(L[k], k));
-  else if (k < 0 && !NOTE.all) { const m = document.createElement('div'); m.className = 'nmsg'; m.textContent = '▶ — до першої нотатки, ☰ — список'; cur.appendChild(m); }
+  else if (k < 0 && !NOTE.all) { const m = document.createElement('div'); m.className = 'nmsg'; m.textContent = NOTE.src === 'z' ? '› — до першого зауваження, ☰ — список' : '▶ — до першої нотатки, ☰ — список'; cur.appendChild(m); }
   if (NOTE.all) L.forEach((n, j) => all.appendChild(row(n, j)));
   setOn('nnList', NOTE.all);
   const curSet = new Set(k >= 0 ? L[k].idx : []);
@@ -4859,6 +4866,241 @@ function wireNotes() {
   $('nnote').addEventListener('pointerdown', e => e.stopPropagation());
   addEventListener('resize', () => { if (NOTE.on) notePlace(); });
 }
+
+// >>> замечания.js
+// ---------------- зауваження до деталей (Алексей 17.12, план_замечания.md) ----------------
+// Исходник — тема 50, замечания.js; сюда вшивает вшить_замечания.js, править там. Любой, кто открыл ссылку, говорит или пишет
+// замечание к детали / блоку; видит только свои, конструктор (открыл ссылку с ключом) — все. Замечание сразу ложится в память
+// телефона и уходит приёмщику в Google; не ушло — лежит «не надіслано» и пробует снова. Привязка — страница + дата выгрузки:
+// новая выгрузка = чистый лист. Работает на всех страницах Алексея (a31, bro, …), у коллег — нет (решение 17.12).
+// «<» сразу перед «/» в регулярках не писать — файл-страница ломается (27.10).
+const ZV_URL = 'https://script.google.com/macros/s/AKfycbwgGpy-8boVZXcftoEszkI03No616tyBcQ2Och3VCWlt8jGHn_2sRA7V0X8kol1T-VOAg/exec';
+const ZV_MAX = 180;                                           // с, дольше запись сама останавливается
+const ZV = { page: '', ver: '', dev: '', key: '', srv: [], own: [], wav: new Map(), busy: false, rec: null, draft: null, at: null, mem: false, err: '' };
+const ZV_PLAY = new Audio();                                  // один на всё: айфон разрешает звук тому, что уже играло по касанию
+const zvLs = (k, v) => { try { if (v === undefined) return localStorage.getItem(k) || ''; localStorage.setItem(k, v); } catch (e) { /* память браузера закрыта */ } return v === undefined ? '' : v; };
+const zvHex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, '0')).join('');
+const zvSec = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+
+// ---- память телефона: неотправленное переживает закрытие страницы ----
+function zvDb(mode, fn) {
+  return new Promise((ok, no) => {
+    const o = indexedDB.open('zv', 1);
+    o.onupgradeneeded = () => o.result.createObjectStore('q', { keyPath: 'id' });
+    o.onerror = () => no(o.error);
+    o.onsuccess = () => {
+      const t = o.result.transaction('q', mode), r = fn(t.objectStore('q'));
+      t.oncomplete = () => { o.result.close(); ok(r && r.result); }; t.onerror = t.onabort = () => { o.result.close(); no(t.error); };
+    };
+  });
+}
+const zvKeep = z => zvDb('readwrite', s => s.put(z)).catch(e => { ZV.mem = true; console.warn('зауваження не збереглося в телефоні:', e && e.message); });
+const zvDrop = id => zvDb('readwrite', s => s.delete(id)).catch(e => console.warn('зауваження не прибралося з телефону:', e && e.message));
+
+async function zvAsk(q) {
+  const r = await fetch(ZV_URL, { method: 'POST', body: JSON.stringify(q) });   // без заголовков — иначе браузер шлёт предварительный запрос, Google на него не отвечает
+  const s = await r.text(); let j; try { j = JSON.parse(s); } catch (e) { throw new Error('сервер відповів не те (' + r.status + ')'); }
+  return j;
+}
+
+function zvStart() {
+  let m = /^\/([A-Za-z0-9_.\-]+)\/([A-Za-z0-9_.\-]+)\//.exec(location.pathname);
+  if (location.hostname !== 'olahrop2-rgb.github.io') m = /^(127\.0\.0\.1|localhost)$/.test(location.hostname) ? /[?&]zvp=(temp)\/([A-Za-z0-9_.\-]+)/.exec(location.search) : null;   // проба на своём компьютере
+  const ver = String(M.date || '').replace(/\D/g, '');
+  if (!m || !ver || !window.indexedDB || !window.crypto) return;
+  ZV.page = m[1] + '/' + m[2]; ZV.ver = ver;
+  const k = /[?&]zk=([0-9a-f]{48})/.exec(location.search);
+  if (k) {                                                    // ссылка конструктора: ключ запомнить, из адреса убрать — чтобы не ушёл дальше вместе со ссылкой
+    zvLs('zvKey', k[1]);
+    const s = location.search.replace(/([?&])zk=[0-9a-f]{48}&?/, '$1').replace(/[?&]$/, '');
+    history.replaceState(null, '', location.pathname + s + location.hash);
+  }
+  ZV.key = zvLs('zvKey'); ZV.dev = zvLs('zvDev');
+  $('bZv').onclick = () => zvShow(!(NOTE.on && NOTE.src === 'z'));
+  wireZv();
+  zvDb('readonly', s => s.getAll()).then(a => { ZV.own = (a || []).filter(z => z.p === ZV.page && z.v === ZV.ver); zvFresh(); zvPush(); },
+    e => { ZV.mem = true; console.warn('память браузера для зауважень закрыта:', e && e.message); }).then(() => zvLoad(true));
+  addEventListener('online', zvPush); setInterval(zvPush, 60000);
+}
+// свежие с приёмщика; у посторонних без своих замечаний — не спрашивать
+async function zvLoad(first) {
+  if (!ZV.key && !ZV.dev) return;
+  try {
+    let r = await zvAsk({ a: 'list', p: ZV.page, v: ZV.ver, dev: ZV.dev, k: ZV.key });
+    if (r.err === 'key') { zvLs('zvKey', ''); ZV.key = ''; toast('ключ конструктора не підійшов — відкрийте свіже посилання від бота'); r = await zvAsk({ a: 'list', p: ZV.page, v: ZV.ver, dev: ZV.dev }); }
+    if (!r.ok) throw new Error(r.text);
+    ZV.srv = r.items; ZV.err = '';
+    const got = new Set(r.items.map(z => z.id)); for (const z of ZV.own.filter(q => got.has(q.id))) { ZV.own.splice(ZV.own.indexOf(z), 1); zvDrop(z.id); }
+    zvFresh();
+    if (first && ZV.key && r.items.length && !NOTE.on && !drawOn) { zvShow(true); toast('зауважень: ' + r.items.length); }
+  } catch (e) {
+    ZV.err = e.message; console.warn('зауваження не завантажились:', e.message);
+    if (ZV.key) toast('зауваження не завантажились: немає зв’язку. Оновіть сторінку');
+  }
+}
+// отправка по одному; сеть пропала — остаётся в очереди
+async function zvPush() {
+  if (ZV.busy) return; ZV.busy = true;
+  try {
+    for (const z of ZV.own.slice()) {
+      if (z.bad || !ZV.own.includes(z)) continue;
+      try {
+        const r = await zvAsk({ a: 'add', id: z.id, p: z.p, v: z.v, dev: ZV.dev, who: z.who, obj: z.obj, name: z.name, text: z.text, audio: z.audio, mime: z.mime, sec: z.sec });
+        if (!ZV.own.includes(z)) { if (r.ok) zvAsk({ a: 'del', id: z.id, dev: ZV.dev }).catch(() => toast('зауваження не знялося — спробуйте ще раз')); continue; }   // сняли, пока уходило
+        if (r.ok) {
+          ZV.own.splice(ZV.own.indexOf(z), 1); zvDrop(z.id);
+          if (z.audio) ZV.wav.set(z.id, zvUrl(z.audio, z.mime));
+          ZV.srv.push({ id: z.id, obj: z.obj, name: z.name, who: z.who, text: z.text, sec: z.sec, voice: !!z.audio, mine: true, ts: Date.now() });
+          toast('зауваження надіслано конструктору');
+        } else if (r.err === 'busy' || r.err === 'crash' || r.err === 'not-ready') { z.fail = r.text; break; }   // временное — попробуем ещё
+        else { z.bad = r.text; toast('не прийнято: ' + r.text); zvKeep(z); }
+      } catch (e) { z.fail = e.message; break; }
+      zvFresh();
+    }
+  } finally { ZV.busy = false; zvFresh(); }
+}
+function zvUrl(b64, mime) { const s = atob(b64), b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return URL.createObjectURL(new Blob([b], { type: mime.split(';')[0] })); }
+
+// ---- показ: то же окно и та же подсветка, что у нотаток конструктора ----
+function zvIdx(obj) { const n = +obj.slice(2); return obj[0] === 'n' ? (M.names[n] !== undefined ? partsUnder(n) : []) : (parts[n] ? [n] : []); }
+function zvList() {
+  return ZV.srv.concat(ZV.own.map(z => Object.assign({}, z, { voice: !!z.audio, mine: true, wait: true }))).map(z => ({
+    text: z.text || 'голосове ' + zvSec(z.sec || 0), idx: zvIdx(z.obj), title: z.name + (z.who ? ' · ' + z.who : ''), kind: z.obj[0], ref: +z.obj.slice(2), z }));
+}
+function zvFresh() {
+  const n = ZV.srv.length + ZV.own.length, b = $('bZv');
+  b.style.display = n ? '' : 'none'; b.dataset.n = n; b.classList.toggle('wait', ZV.own.length > 0);
+  if (NOTE.on && NOTE.src === 'z') {
+    const id = NOTE.cur >= 0 && NOTE.list[NOTE.cur] ? NOTE.list[NOTE.cur].z.id : '';
+    if (!n) { noteSet(false); return; }
+    noteLook(false); NOTE.list = zvList(); NOTE.cur = NOTE.list.findIndex(x => x.z.id === id);
+    NOTE.set = new Set(); for (const x of NOTE.list) for (const i of x.idx) NOTE.set.add(i);
+    noteLook(true); mode(2); $('nmarks').replaceChildren(); noteRender();
+  }
+  if (ZV.at) zvMine();
+}
+function zvShow(on) {
+  if (NOTE.on) noteSet(false);
+  if (on) { NOTE.src = 'z'; NOTE.list = zvList(); noteSet(true); for (const x of NOTE.list) if (x.z.voice) zvSound(x.z).catch(() => {}); }   // голоса — заранее, чтобы касание сразу играло
+  setOn('bZv', NOTE.on && NOTE.src === 'z');
+}
+async function zvSound(z) {
+  if (ZV.wav.has(z.id)) return ZV.wav.get(z.id);
+  if (z.audio) { ZV.wav.set(z.id, zvUrl(z.audio, z.mime)); return ZV.wav.get(z.id); }
+  const p = zvAsk({ a: 'audio', id: z.id, dev: ZV.dev, k: ZV.key }).then(r => { if (!r.ok) throw new Error(r.text); const u = zvUrl(r.audio, r.mime); ZV.wav.set(z.id, u); return u; });
+  ZV.wav.set(z.id, p); p.catch(() => ZV.wav.delete(z.id));
+  return p;
+}
+function zvPlay(z) {
+  if (ZV.now === z.id && !ZV_PLAY.paused) { ZV_PLAY.pause(); return; }
+  const go = u => { ZV_PLAY.src = u; ZV.now = z.id; ZV_PLAY.play().catch(e => {
+    if (e.name === 'NotAllowedError') toast('натисніть ▶, щоб прослухати'); else if (e.name !== 'AbortError') toast('цей телефон не відтворює запис — відкрийте на комп’ютері'); }); };
+  const u = ZV.wav.get(z.id);
+  if (typeof u === 'string') { go(u); return; }
+  toast('завантажую голос…');
+  zvSound(z).then(go, e => toast('голос не завантажився: ' + e.message));
+}
+// строка замечания в окне: голос и «зняти»
+function zvRow(r, n) {
+  const z = n.z, box = document.createElement('div'); box.className = 'zvb';
+  if (z.voice) { const b = document.createElement('button'); b.className = 'zvp'; b.dataset.id = z.id; b.textContent = (ZV.now === z.id && !ZV_PLAY.paused ? '❚❚ ' : '▶ ') + zvSec(z.sec || 0); b.onclick = e => { e.stopPropagation(); zvPlay(z); }; box.appendChild(b); }
+  if (z.wait) { const s = document.createElement('em'); s.textContent = z.bad ? 'не прийнято: ' + z.bad : 'ще не надіслано'; box.appendChild(s); }
+  if (z.mine || ZV.key) { const b = document.createElement('button'); b.textContent = 'зняти'; b.onclick = e => { e.stopPropagation(); zvDel(z); }; box.appendChild(b); }
+  r.lastChild.appendChild(box);
+}
+async function zvDel(z) {
+  if (!confirm('Зняти це зауваження?')) return;
+  if (ZV_PLAY && ZV.now === z.id) ZV_PLAY.pause();
+  const q = ZV.own.find(x => x.id === z.id);
+  if (q) { ZV.own.splice(ZV.own.indexOf(q), 1); zvDrop(q.id); zvFresh(); return; }
+  try { const r = await zvAsk({ a: 'del', id: z.id, dev: ZV.dev, k: ZV.key }); if (!r.ok) throw new Error(r.text); ZV.srv = ZV.srv.filter(x => x.id !== z.id); zvFresh(); toast('зауваження знято'); }
+  catch (e) { toast('не знялося: ' + e.message); }
+}
+
+// ---- окно «нове зауваження» ----
+function zvOpen(obj, name) {
+  if (NOTE.on) { noteSet(false); setOn('bZv', false); }
+  ZV.at = { obj, name }; ZV.draft = null;
+  $('zvT').textContent = name; $('zvTxt').value = ''; $('zvWho').value = zvLs('zvWho');
+  $('zv').classList.add('show'); zvRec(); zvMine();
+}
+function zvClose(force) {
+  if (!force && (ZV.rec || ZV.draft || $('zvTxt').value.trim()) && !confirm('Зауваження не збережено. Закрити без нього?')) return;
+  if (ZV.rec) { ZV.rec.drop = true; ZV.rec.mr.stop(); }
+  if (ZV.draft) URL.revokeObjectURL(ZV.draft.url);
+  ZV_PLAY.pause(); ZV.draft = null; ZV.at = null; $('zv').classList.remove('show');
+}
+function zvMine() {                                           // уже сказанное про эту деталь
+  const L = zvList().filter(n => n.z.obj === ZV.at.obj), box = $('zvOld'); box.replaceChildren();
+  for (const n of L) { const r = document.createElement('div'); r.className = 'nnr'; r.innerHTML = '<div><p></p></div>'; r.querySelector('p').textContent = n.text; zvRow(r, n); box.appendChild(r); }
+}
+function zvRec() {                                            // вид окна по состоянию записи
+  const r = ZV.rec, d = ZV.draft;
+  $('zvMic').textContent = r ? '■ стоп · ' + zvSec((performance.now() - r.t0) / 1000) : d ? '🎤 записати заново' : '🎤 записати голос';
+  $('zvMic').classList.toggle('on', !!r); $('zvEar').style.display = d && !r ? '' : 'none';
+  if (d) $('zvEar').textContent = '▶ ' + zvSec(d.sec);
+  $('zvOk').disabled = !!r;
+}
+async function zvMic() {
+  if (ZV.rec) { ZV.rec.mr.stop(); return; }
+  if (ZV.wake) return;
+  if (!navigator.mediaDevices || !window.MediaRecorder) { toast('цей браузер не вміє записувати голос — напишіть текстом'); return; }
+  ZV_PLAY.pause(); ZV.wake = true; let st;
+  try { st = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { toast(e.name === 'NotAllowedError' ? 'мікрофон заборонено — дозвольте його в налаштуваннях браузера або напишіть текстом' : 'мікрофон не відкрився: ' + e.message); return; }
+  finally { ZV.wake = false; }
+  if (!ZV.at) { st.getTracks().forEach(t => t.stop()); return; }
+  // mp4 первым: его проигрывают и айфон, и Андроид; webm старый айфон не играет
+  const mime = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+  const mr = new MediaRecorder(st, Object.assign({ audioBitsPerSecond: 48000 }, mime ? { mimeType: mime } : {})), bits = [], rec = { mr, t0: performance.now() };
+  ZV.rec = rec; if (ZV.draft) URL.revokeObjectURL(ZV.draft.url); ZV.draft = null;
+  mr.ondataavailable = e => { if (e.data && e.data.size) bits.push(e.data); };
+  mr.onerror = e => toast('запис перервався: ' + (e.error && e.error.message || ''));
+  mr.onstop = () => {
+    clearInterval(rec.tick); st.getTracks().forEach(t => t.stop()); ZV.rec = null;
+    if (rec.drop) return;
+    const blob = new Blob(bits, { type: mr.mimeType || mime }), sec = (performance.now() - rec.t0) / 1000;
+    if (!blob.size) toast('порожній запис — спробуйте ще раз'); else ZV.draft = { blob, mime: blob.type, sec: Math.max(1, Math.round(sec)), url: URL.createObjectURL(blob) };
+    zvRec();
+  };
+  rec.tick = setInterval(() => { zvRec(); if (performance.now() - rec.t0 > ZV_MAX * 1000 && mr.state === 'recording') { toast('запис зупинено: довше трьох хвилин не можна, решту — окремим зауваженням'); mr.stop(); } }, 250);
+  mr.start(1000); zvRec();
+}
+async function zvSave() {
+  const who = $('zvWho').value.trim(), text = $('zvTxt').value.trim(), d = ZV.draft, at = ZV.at;
+  if (!d && !text) { toast('скажіть або напишіть зауваження'); return; }
+  if (!who) { toast('напишіть, хто ви, — конструктор має знати, від кого'); $('zvWho').focus(); return; }
+  if (ZV.saving) return; ZV.saving = true;
+  try {
+    let audio = '';
+    if (d) audio = await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(String(f.result).split(',')[1]); f.onerror = () => no(f.error); f.readAsDataURL(d.blob); });
+    zvLs('zvWho', who); if (!ZV.dev) { ZV.dev = zvHex(16); zvLs('zvDev', ZV.dev); }
+    const z = { id: 'n' + zvHex(16), p: ZV.page, v: ZV.ver, obj: at.obj, name: at.name, who, text, audio, mime: d ? d.mime : '', sec: d ? d.sec : 0 };
+    ZV.own.push(z); await zvKeep(z);
+    zvClose(true); zvFresh();
+    toast(ZV.mem ? 'надсилаю… не закривайте сторінку' : 'збережено, надсилаю конструктору…');
+    zvPush();
+  } catch (e) { toast('не збереглося: ' + e.message); } finally { ZV.saving = false; }
+}
+function wireZv() {
+  $('zvX').innerHTML = ICON.x; $('zvX').onclick = () => zvClose(false); $('zvMic').onclick = zvMic; $('zvOk').onclick = zvSave;
+  $('zvEar').onclick = () => { if (!ZV_PLAY.paused) { ZV_PLAY.pause(); return; } ZV.now = ''; ZV_PLAY.src = ZV.draft.url; ZV_PLAY.play().catch(e => toast('не відтворюється: ' + e.message)); };
+  for (const t of ['pointerdown', 'keydown', 'keyup', 'wheel']) $('zv').addEventListener(t, e => e.stopPropagation());
+  for (const t of ['play', 'pause', 'ended']) ZV_PLAY.addEventListener(t, () => document.querySelectorAll('.zvp').forEach(b => { b.textContent = (b.dataset.id === ZV.now && !ZV_PLAY.paused && !ZV_PLAY.ended ? '❚❚ ' : '▶ ') + b.textContent.slice(b.textContent.indexOf(' ') + 1); }));
+  // свернули браузер посреди записи — телефон глушит микрофон: записанное сохраняем как есть
+  document.addEventListener('visibilitychange', () => { if (document.hidden && ZV.rec && ZV.rec.mr.state === 'recording') { toast('запис зупинено: сторінку згорнуто'); ZV.rec.mr.stop(); } });
+}
+// кнопка в карточке: деталь или блок, не набор
+function zvCardBtn(d) {
+  if (!ZV.page || drawOn || selMany.length || selOne.length || !selSet.length) return;
+  const obj = selNode === null ? 'p:' + selSet[0] : 'n:' + selNode, p = selNode === null ? parts[selSet[0]] : null, des = p ? p.d : M.ndes && M.ndes[selNode];
+  const name = ((p ? p.n : M.names[selNode]) || '(без назви)') + (des ? ' · № ' + des : '');
+  const b = document.createElement('button'); b.className = 'zvc'; b.innerHTML = ICON.zv + '<span>зауваження</span>';
+  b.onclick = e => { e.stopPropagation(); zvOpen(obj, name); };
+  d.querySelector('.cbtn').prepend(b);
+}
+window.__zv = { ZV, NOTE, list: zvList, push: zvPush, load: zvLoad };
+// <<< замечания.js
 
 // ---------------- перевірка відкривання ----------------
 // Алексей 10.12 (кухня 030_2): дверь с сушкой на 155° упиралась в приоткрытую посудомойку соседнего ряда — не нашли ни он,
