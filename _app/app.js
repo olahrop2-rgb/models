@@ -4301,7 +4301,14 @@ function ledFacing(s) {
       for (let i = 0; i < P.count; i++) { s.p.g.worldToLocal(q.g.localToWorld(v.fromBufferAttribute(P, i))); const r = v.clone().sub(s.ctr), a = r.dot(s.dir);
         if (a >= s.lo - 5 && a <= s.hi + 5 && Math.abs(r.dot(side)) < 40 && Math.abs(r.dot(s.n)) < 60) out.push(r); } }
     return out; };
-  if (s.keepN) { /* направление уже выбрано по соседним кускам той же ленты (ledPrepare) */ }
+  // лента стоит ребром в пазу (неон 4×10 в столешнице, 002_5): широкая сторона с обеих сторон упёрта в стенки паза — свет выходит
+  // через узкую, открытую. Обе узкие тоже закрыты или есть линза — как было
+  if (!s.keepN && !lens.length && near(1) < 12 && near(-1) < 12) {
+    const was = s.n.clone(); s.n.cross(s.dir).normalize();
+    const up = near(1), dn = near(-1);
+    if (Math.max(up, dn) < 12) s.n.copy(was); else { if (up < dn) s.n.negate(); s.keepN = s.edge = true; }
+  }
+  if (s.keepN) { /* направление уже выбрано по соседним кускам той же ленты (ledPrepare) или по открытой стороне паза */ }
   else if (s.chunk) {
     const lp = nearPts(lens);
     if (lp.length) { const m = lp.reduce((a, r) => a + r.dot(s.n), 0) / lp.length; if (Math.abs(m) > 0.3) { if (m < 0) s.n.negate(); } else { const up = near(1), dn = near(-1); if (up < dn) s.n.negate(); } }
