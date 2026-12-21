@@ -86,6 +86,10 @@ const ICON = {
   link: sv('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
   flip: sv('<path d="M12 3v18" stroke-dasharray="2 2"/><path d="M9 6L3 18h6zM15 6l6 12h-6z"/>'),
   x: sv('<path d="M6 6l12 12M18 6L6 18"/>'),
+  // картка на телефоні: сховати, тільки це, додати
+  hide: sv('<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><path d="M4 20L20 4" stroke-width="2.2"/>'),
+  only: sv('<rect x="8" y="8" width="8" height="8" rx="1" fill="currentColor"/><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/>'),
+  plus: sv('<path d="M12 5v14M5 12h14" stroke-width="2.2"/>'),
   // нотатки конструктора: листок с загнутым углом и строками
   note: sv('<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4M8 11h8M8 14.5h8M8 18h5"/>'),
   // перевірка відкривання: дверцята з дугою ходу і знаком оклику
@@ -145,7 +149,7 @@ document.body.insertAdjacentHTML('beforeend', `
 <div id="hint"><b>Як дивитися</b>
   <p>☝ один палець — обертати</p><p>✌ два пальці — наблизити й зсунути</p>
   <p>👆 торкнутися дверцят або шухляди — відкрити / закрити</p><p>✋ потримати палець на деталі — що це за деталь</p>
-  <p>💬 бачите помилку — потримайте палець на деталі й натисніть «зауваження»: скажіть голосом або напишіть</p>
+  <p>💬 бачите помилку — потримайте палець на деталі й натисніть «зауваження» (помаранчева кнопка): скажіть голосом або напишіть</p>
   <p>📏 рулетка: торкніться грані, потім паралельної їй — розмір між ними; потримайте палець — лупа</p>
   <p>📱 iPhone: «Поділитися» → «На екран „Додому“» — модель відкриватиметься на весь екран, без рядка браузера</p>
   <small>торкніться, щоб закрити</small></div>
@@ -338,8 +342,8 @@ function kromkaBuild(od) {
     good.push(s);
   }
   if (!good.length) return;
-  // угол как в жизни: короткая сторона катается первой, длинная идёт поверх на всю длину — её торец виден с короткой стороны,
-  // с тем же радиусом (Алексей 06.11). Плавный переход (дуга контура) и внутренний угол — стык по биссектрисе.
+  // угол как в жизни (Алексей 21.12): первой катается тонкая кромка, толстая идёт последней и накрывает торец тонкой; при одной
+  // толщине короткая сторона первой, длинная поверх (06.11) — её торец виден с короткой стороны, с тем же радиусом. Плавный переход (дуга контура) и внутренний угол — стык по биссектрисе.
   // Конец отрезка: точка на глубине d = E + (cx, cy) + d·(mx, my); (dx, dy) — от угла вдоль отрезка
   const endOf = (s, E, dx, dy) => {
     const o = good.find(x => x !== s && x.pd === s.pd && (near(x.a, E, 0.2) || near(x.b, E, 0.2))) || good.find(x => x !== s && (near(x.a, E, 0.2) || near(x.b, E, 0.2)));
@@ -347,9 +351,11 @@ function kromkaBuild(od) {
     if (!o) return R;
     const c = s.nx * o.nx + s.ny * o.ny, q = dx * o.nx + dy * o.ny;
     if (Math.abs(c) >= 0.9 || q <= 0.05) { if (c > -0.5) { R.mx = (s.nx + o.nx) / (1 + c); R.my = (s.ny + o.ny) / (1 + c); } return R; }
-    const win = s.L > o.L + 0.01 || (Math.abs(s.L - o.L) <= 0.01 && good.indexOf(s) < good.indexOf(o));
+    const dt = s.t - o.t, win = Math.abs(dt) > 0.01 ? dt > 0 : s.L > o.L + 0.01 || (Math.abs(s.L - o.L) <= 0.01 && good.indexOf(s) < good.indexOf(o));
+    R.or = o.r;
     R.mx = s.nx - dx * c / q; R.my = s.ny - dy * c / q;
-    if (win) R.cap = true; else { R.cx = dx * o.t / q; R.cy = dy * o.t / q; R.wall = o.r !== s.r; }
+    if (win) R.cap = true; else { R.cx = dx * o.t / q; R.cy = dy * o.t / q; R.wall = s.r > o.r + 0.01; }
+    R.seam = o.pd !== s.pd;
     return R;
   };
   for (const s of good) s.r = Math.min(krRadius(s.t), s.t, s.H / 2);
@@ -389,7 +395,30 @@ function kromkaBuild(od) {
         const nr = to3(-m.dx, -m.dy, 0), pc = q => put(A, m, e, [q[0], q[1], q[1] - lo, 0, 0], nr);
         for (let k = 1; k + 1 < prof.length; k++) addTri(pc(prof[0]), pc(prof[k]), pc(prof[k + 1]));
       }
-      if (m.round) {
+      // стык разных кромок на торце — без черты (как стык кромки с плитой)
+      if (m.seam) { const d = m.cap ? T : 0, x = A.a + (m.cap ? 0 : m.cx) + m.mx * d, y = A.b + (m.cap ? 0 : m.cy) + m.my * d; skip.push([to3(x, y, lo), to3(x, y, hi)]); }
+      if (m.round && m.or < r - 0.01) {
+        // сосед тоньше, радиус у него меньше (или прямой угол): верх и низ торца толстой — с радиусом соседа, вровень с ним; с радиусом
+        // самой толстой из-под скругления торчал уголок тонкой кромки (21.12, скрины Алексея и Юдина). d — от контура, ee — от угла
+        const uL = [(s.eb[0].u - s.ea[0].u) / dl * (A === s.a ? -1 : 1), (s.eb[0].v - s.ea[0].v) / dl * (A === s.a ? -1 : 1)], or = m.or;
+        const vt = (d, ee, h, n3, w, path) => { const b = uvAt(e, w); return { P: to3(A.a + m.dx * ee + m.mx * d, A.b + m.dy * ee + m.my * d, h), N3: n3, uv: [b[0] + uL[0] * path, b[1] + uL[1] * path] }; };
+        const drop = ee => ee < or ? or - Math.sqrt(Math.max(0, or * or - (or - ee) * (or - ee))) : 0;   // насколько край торца ниже пласти
+        const col = []; for (let k = 0; k <= ST; k++) { const f = Math.PI / 2 * k / ST; col.push({ f, d: r - r * Math.cos(f), ee: r - r * Math.sin(f), low: r - r * Math.sin(f), pth: r * f }); }
+        if (T > r) col.push({ f: Math.PI / 2, d: T, ee: 0, low: 0, pth: r * Math.PI / 2 + T - r });
+        for (const c of col) { c.w = Math.max(c.low, drop(c.ee)); c.n = to3(-s.nx * Math.cos(c.f) - m.dx * Math.sin(c.f), -s.ny * Math.cos(c.f) - m.dy * Math.sin(c.f), 0); }
+        for (let k = 0; k + 1 < col.length; k++) {
+          const p = col[k], q = col[k + 1], wl = (c, top) => vt(c.d, c.ee, top ? hi - c.w : lo + c.w, c.n, top ? H - c.w : c.w, c.pth);
+          addTri(wl(p, 0), wl(q, 0), wl(q, 1)); addTri(wl(p, 0), wl(q, 1), wl(p, 1));
+          for (const top of [true, false]) {
+            const sg = top ? 1 : -1, row = c => { const E = [r]; for (let j = 0; j <= ST; j++) E.push(Math.max(c.ee, or * (1 - Math.sin(Math.PI / 2 * j / ST)))); return E.map(ee => {
+              const dr = drop(ee), own = c.low >= dr, dn = Math.max(c.low, dr), sn = or > 0 ? 1 - dr / or : 1, cn = Math.sqrt(Math.max(0, 1 - sn * sn));
+              return vt(c.d, ee, top ? hi - dn : lo + dn, own ? to3(-s.nx * Math.cos(c.f), -s.ny * Math.cos(c.f), sg * Math.sin(c.f)) : to3(-m.dx * cn, -m.dy * cn, sg * sn), top ? H - r + r * c.f : -r * c.f, r - ee); }); };
+            const a = row(p), b = row(q); for (let j = 0; j + 1 < a.length; j++) { addTri(a[j], b[j], b[j + 1]); addTri(a[j], b[j + 1], a[j + 1]); }
+            O.xl.push(...wl(p, top).P, ...wl(q, top).P);
+          }
+        }
+        if (r < 1) { const c = col[Math.floor(ST / 2)]; O.xl.push(...vt(c.d, c.ee, lo + c.w, c.n, 0, 0).P, ...vt(c.d, c.ee, hi - c.w, c.n, 0, 0).P); }
+      } else if (m.round) {
         // поверхность угла: ряды по высоте (φ от низа до верха), в ряду — скругление края (θ) и прямой кусок до стыка с короткой;
         // e — от плоскости короткой стороны, d — от контура длинной; картинка кромки загибается за угол, не рвётся
         const rows = [];
@@ -1362,15 +1391,17 @@ function paint() {
   const one = !selMany.length && !selOne.length ? (selNode === null ? selSet[0] : -1) : -1;
   const url = one >= 0 ? linkOf(one) : (selNode !== null && !selMany.length && !selOne.length ? nodeLink(selNode) : '');
   const canPd = one >= 0 && (parts[one].kind === 'p' || parts[one].kind === 'b');   // панель и профиль (вырезы в профиле, 30.10)
-  d.innerHTML = '<b></b><small></small><div class="chain"></div><div class="cbtn"><button>сховати</button><button>тільки це</button>' +
-    (TOUCH ? '<button class="add' + (addMode ? ' on' : '') + '">＋ додати</button>' : '') +
-    (canPd ? '<button class="pd">' + ICON.sheet + '<span>креслення</span></button>' : '') +
-    (url ? '<button class="url">' + ICON.link + '<span>сайт</span></button>' : '') + '</div>';
+  d.innerHTML = '<b></b><small></small><div class="chain"></div><div class="cbtn">' + (TOUCH ? '<button title="сховати">' + ICON.hide + '</button><button title="тільки це">' + ICON.only + '</button>' : '<button>сховати</button><button>тільки це</button>') +
+    (TOUCH ? '<button title="додати до вибраного" class="add' + (addMode ? ' on' : '') + '">' + ICON.plus + '</button>' : '') +
+    (canPd ? '<button title="креслення" class="pd">' + ICON.sheet + '<span>креслення</span></button>' : '') +
+    (url ? '<button title="сайт" class="url">' + ICON.link + '<span>сайт</span></button>' : '') + '</div>';
   d.children[0].textContent = title || '(без назви)';
   d.children[1].textContent = sub || '';
+  // телефон: карточка низкая — номер в строке названия, материал одной строкой, касание по нему раскрывает (Алексей 21.12)
+  if (TOUCH && one >= 0) { d.children[0].textContent = (title || '(без назви)') + num(parts[one].d); d.children[1].style.display = 'none'; }
   // материал детали одной строкой: «ДСП 18 мм · Кроношпан K003 PW Дуб Крафт золотой» + краска (Алексей 10.12: менеджеры
   // спрашивают «это ДСП или МДФ, какой цвет», а в карточке не было ничего)
-  if (one >= 0) { const t = matLine(one); if (t) { const el = document.createElement('div'); el.className = 'mt'; el.textContent = t; d.insertBefore(el, d.children[2]); } }
+  if (one >= 0) { const t = matLine(one); if (t) { const el = document.createElement('div'); el.className = 'mt'; el.textContent = t; if (TOUCH) el.onclick = e => { e.stopPropagation(); el.classList.toggle('open'); placeTools(); }; d.insertBefore(el, d.children[2]); } }
   // облицована по пласти (сэндвич, сращивание): толщина по слоям и их материалы (выгрузка с 30.10, od.ly снизу вверх)
   const ly = one >= 0 && M.objs[one].ly;
   if (ly && ly.length > 1) {
@@ -1403,7 +1434,7 @@ function paint() {
   const bs = d.querySelectorAll('.cbtn button');
   bs[0].onclick = () => hideSel();
   bs[1].onclick = () => { isolateSel(); clearSel(); fitVisible(); };
-  zvCardBtn(d);
+  zvCardBtn(d); const bz = d.querySelector('.zvc'); if (bz) bz.title = 'зауваження';
   const ba = d.querySelector('.cbtn .add'); if (ba) ba.onclick = e => { e.stopPropagation(); addMode = !addMode; ba.classList.toggle('on', addMode); };
   const bp = d.querySelector('.cbtn .pd'); if (bp) bp.onclick = e => { e.stopPropagation(); pdOpen(one); };
   const bu = d.querySelector('.cbtn .url'); if (bu) bu.onclick = e => { e.stopPropagation(); window.open(url, '_blank', 'noopener'); };
@@ -3805,20 +3836,20 @@ function wireIcons() {
   }
   // телефон: подержал палец на кнопке — всплыла подпись, нажатие при этом не срабатывает
   if (!TOUCH) return;
-  const bar = $('bar'); let t = null, shownOn = null;
+  for (const bar of [$('bar'), $('card')]) { let t = null, shownOn = null;
   bar.addEventListener('pointerdown', e => {
     const b = e.target.closest('button'); if (!b || !b.title || b.id === 'bDims') return;
     clearTimeout(t); t = setTimeout(() => { shownOn = b; tip(b); }, 450);
   });
   const stop = () => clearTimeout(t);
   bar.addEventListener('pointerup', stop); bar.addEventListener('pointercancel', stop); bar.addEventListener('pointerleave', stop);
-  bar.addEventListener('click', e => { if (shownOn && e.target.closest('button') === shownOn) { e.stopPropagation(); e.preventDefault(); } shownOn = null; }, true);
+  bar.addEventListener('click', e => { if (shownOn && e.target.closest('button') === shownOn) { e.stopPropagation(); e.preventDefault(); } shownOn = null; }, true); }
 }
 function tip(b) {
   let el = $('tip'); if (!el) { el = document.createElement('div'); el.id = 'tip'; document.body.appendChild(el); }
   el.textContent = b.title; el.style.display = 'block';
   const r = b.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
-  const x = r.left + r.width / 2 - w / 2, y = r.top - h - 8;   // значки внизу — подпись над кнопкой
+  const x = r.left + r.width / 2 - w / 2, y = r.top - h - 8 < 6 ? r.bottom + 8 : r.top - h - 8;   // значки внизу — подпись над кнопкой, карточка вверху — под ней
   el.style.left = Math.max(6, Math.min(innerWidth - w - 6, x)) + 'px'; el.style.top = Math.max(6, y) + 'px';
   clearTimeout(tip.t); tip.t = setTimeout(() => { el.style.display = 'none'; }, 1600);
 }
@@ -4739,6 +4770,9 @@ function wireFind() {
 }
 
 // ---------------- заметки конструктора (Алексей 30.11) ----------------
+// Одна мысль часто записана дважды — у детали и у её сборочной единицы (для печатных листов), слова чуть разные, начало строки
+// одно («Досверлить: …»). Показывается ОДНА — у детали; выбрана деталь или сборка — та же самая (Алексей 21.12). Слова сборки, если они
+// другие, — второй строкой той же заметки. Строки, которых у деталей внутри нет, остаются заметкой сборки.
 // Список: заметка проекта («загальне по замовленню»), заметки сборочных единиц и блоков, заметки деталей. Одинаковый текст
 // на одном и том же наборе деталей — один раз (блок-деталь бывает и узлом, и объектом).
 function noteBuild() {
@@ -4749,12 +4783,28 @@ function noteBuild() {
     L.push({ text, idx, title, kind, ref });
   };
   if (M.mnote) L.push({ text: M.mnote, idx: [], title: 'загальне по замовленню', kind: 'm' });
-  const nn = M.nnote || {};
+  const nn = M.nnote || {}, asm = [];
   for (const k in nn) {
     const id = +k, idx = partsUnder(id); if (!idx.length) continue;
-    add(nn[k], idx, (M.names[id] || '(без назви)') + (M.ndes && M.ndes[id] ? ' · № ' + M.ndes[id] : ''), 'n', id);
+    asm.push([nn[k], idx, (M.names[id] || '(без назви)') + (M.ndes && M.ndes[id] ? ' · № ' + M.ndes[id] : ''), 'n', id]);
   }
   parts.forEach((p, i) => { const t = M.objs[i] && M.objs[i].nt; if (t) add(t, [i], (p.n || '(без назви)') + (p.d ? ' · № ' + p.d : ''), 'p', i); });
+  const line = t => t.split('\n').map(x => x.trim()).filter(Boolean), norm = x => x.toLowerCase().replace(/ё/g, 'е').replace(/[\s.;,]+/g, ' ').trim();
+  const label = x => { const m = /^([^:]{4,40}):/.exec(x); return m ? norm(m[1]) : ''; };
+  let glued = 0;
+  for (const [text, idx, title, kind, ref] of asm.sort((a, b) => a[1].length - b[1].length)) {   // от мелких сборок к крупным
+    const set = new Set(idx), under = L.filter(n => n.idx.length && n.idx.every(i => set.has(i))), rest = [];
+    for (const x of line(text)) {
+      const same = under.filter(n => line(n.text).some(y => norm(y) === norm(x))), hit = same.length ? same : label(x) ? under.filter(n => line(n.text).some(y => label(y) === label(x))) : [];
+      if (!hit.length) { rest.push(x); continue; }
+      glued++;
+      for (const n of hit) { n.also = n.also || []; if (!n.also.includes(ref)) { n.also.push(ref); n.title += ' · ' + title; } }
+      if (!same.length) hit[0].text += '\n' + x;
+    }
+    if (rest.length) add(rest.join('\n'), idx, title, kind, ref);
+  }
+  if (glued) console.info('нотатки: рядків збірок, показаних разом з деталлю:', glued);
+  L.sort((a, b) => (a.kind === 'm' ? 0 : a.kind === 'n' ? 1 : 2) - (b.kind === 'm' ? 0 : b.kind === 'n' ? 1 : 2));
   NOTE.base = NOTE.list = L;
 }
 function noteLook(on) {
@@ -4804,7 +4854,7 @@ function notePick() {
   let best = -1, bn = 1e9;
   NOTE.list.forEach((n, k) => {
     if (!n.idx.length) return;
-    const hit = selNode !== null ? (n.kind === 'n' && n.ref === selNode) : n.idx.includes(selSet[0]);
+    const hit = selNode !== null ? ((n.kind === 'n' && n.ref === selNode) || (n.also && n.also.includes(selNode))) : n.idx.includes(selSet[0]);
     if (hit && n.idx.length < bn) { best = k; bn = n.idx.length; }
   });
   if (best >= 0 && best !== NOTE.cur) { NOTE.cur = best; noteRender(); const z = NOTE.list[best].z; if (z && z.voice) zvPlay(z); }

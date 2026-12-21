@@ -455,6 +455,14 @@ html.draw body, html.draw.dlines body { background: transparent; color: var(--rb
 #hnote .nnr p { margin: 0; white-space: pre-wrap; word-break: break-word; }
 #hnote .nmsg { padding: 8px 6px; color: var(--muted); font-size: 11.5px; border-top: 1px solid #edf0f3; }
 #card .mt { margin-top: 3px; white-space: pre-line; font-size: 12.5px; line-height: 1.35; }
+/* телефон: карточка в три-четыре низкие строки (21.12) */
+.touch #card .mt { margin-top: 0; line-height: 1.3; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.touch #card .mt.open { white-space: pre-line; }
+.touch #card .chain { margin-top: 0; font-size: 12.5px; }
+.touch #card .cbtn { flex-wrap: nowrap; gap: 4px; margin-top: 4px; }
+.touch #card .cbtn button { flex: 1 1 0; min-width: 0; max-width: 56px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.touch #card .cbtn button span { display: none; }
+.touch #card .cbtn button svg { width: 20px; height: 20px; }
 #hnote { border: 1px solid var(--line); border-left: 4px solid #d61f1f; box-sizing: border-box; }
 
 /* >>> зауваження */
