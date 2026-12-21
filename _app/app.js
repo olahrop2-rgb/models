@@ -320,6 +320,27 @@ function kromkaBuild(od) {
       s.idx.push(i);
     }
   }
+  // кромка с пазом приходит рваной: треугольники с вершинами посреди стороны не собирались в отрезок и торчали на углу клинышком
+  // (21.12, фальш-панель ресепшена 002_5). Куски одной прямой, вместе закрывающие её целиком, — один отрезок; с дыркой — как были.
+  for (const [pd, left] of rest) {
+    const T3 = i => [0, 1, 2].map(k => { const q = to2(pd.v, i + k * 3); q.u = pd.u[(i / 3 + k) * 2]; q.v = pd.u[(i / 3 + k) * 2 + 1]; return q; });
+    for (const i0 of left.slice()) {
+      if (!left.includes(i0)) continue;
+      const P0 = T3(i0); let A = P0[0], B = P0[1]; for (const [x, y] of [[P0[0], P0[2]], [P0[1], P0[2]]]) if (Math.hypot(x.a - y.a, x.b - y.b) > Math.hypot(A.a - B.a, A.b - B.b)) { A = x; B = y; }
+      const L0 = Math.hypot(A.a - B.a, A.b - B.b); if (L0 < 1) continue;
+      const ex = (B.a - A.a) / L0, ey = (B.b - A.b) / L0, on = q => Math.abs((q.a - A.a) * ey - (q.b - A.b) * ex) < 0.06, at = q => (q.a - A.a) * ex + (q.b - A.b) * ey;
+      const own = left.filter(i => T3(i).every(on)), sg = segs.filter(s => s.pd === pd && s.pa.concat(s.pb).every(on)), ids = own.concat(...sg.map(s => s.idx)), pts = ids.flatMap(T3);
+      if (!own.includes(i0)) continue;
+      const x0 = Math.min(...pts.map(at)), x1 = Math.max(...pts.map(at)), lo = Math.min(...pts.map(q => q.h)), hi = Math.max(...pts.map(q => q.h));
+      const flatA = P => { const g = P.map(p => [at(p), p.h]); return Math.abs((g[1][0] - g[0][0]) * (g[2][1] - g[0][1]) - (g[2][0] - g[0][0]) * (g[1][1] - g[0][1])) / 2; };
+      if (Math.abs(ids.reduce((m, i) => m + flatA(T3(i)), 0) / ((x1 - x0) * (hi - lo)) - 1) > 0.001) continue;
+      const cn = (x, h) => pts.find(q => Math.abs(at(q) - x) < 0.06 && Math.abs(q.h - h) < 0.06), c = [cn(x0, lo), cn(x0, hi), cn(x1, lo), cn(x1, hi)];
+      if (c.some(q => !q)) continue;
+      for (const s of sg) segs.splice(segs.indexOf(s), 1);
+      for (const i of own) left.splice(left.indexOf(i), 1);
+      segs.push({ pd, t: pd.bt, a: c[0], b: c[2], pa: [c[0], c[1]], pb: [c[2], c[3]], idx: ids }); KR.glued = (KR.glued || 0) + 1;
+    }
+  }
   // пласти детали — для того, чтобы понять, с какой стороны отрезка материал, и обрезать плиту
   const flat = [];
   for (const pd of od.p) {
@@ -348,7 +369,7 @@ function kromkaBuild(od) {
   const endOf = (s, E, dx, dy) => {
     const o = good.find(x => x !== s && x.pd === s.pd && (near(x.a, E, 0.2) || near(x.b, E, 0.2))) || good.find(x => x !== s && (near(x.a, E, 0.2) || near(x.b, E, 0.2)));
     const R = { mx: s.nx, my: s.ny, cx: 0, cy: 0, cap: false, wall: false, dx, dy };
-    if (!o) return R;
+    if (!o) { R.none = true; return R; }
     const c = s.nx * o.nx + s.ny * o.ny, q = dx * o.nx + dy * o.ny;
     if (Math.abs(c) >= 0.9 || q <= 0.05) { if (c > -0.5) { R.mx = (s.nx + o.nx) / (1 + c); R.my = (s.ny + o.ny) / (1 + c); } return R; }
     const dt = s.t - o.t, win = Math.abs(dt) > 0.01 ? dt > 0 : s.L > o.L + 0.01 || (Math.abs(s.L - o.L) <= 0.01 && good.indexOf(s) < good.indexOf(o));
@@ -359,12 +380,18 @@ function kromkaBuild(od) {
     return R;
   };
   for (const s of good) s.r = Math.min(krRadius(s.t), s.t, s.H / 2);
-  const skip = [], skipF = [], faces = [], outK = new Map();
+  const skip = [], skipF = [], trim = [], faces = [], caps = [], outK = new Map();   // caps — торцы толстых кромок: в их толщине чужой кромки нет
   for (const pd of od.p) if (pd.bt) outK.set(pd, { v: [], u: [], n: [], xl: [] });
   for (const s of good) {
     const dl = Math.hypot(s.b.a - s.a.a, s.b.b - s.a.b), dx0 = (s.b.a - s.a.a) / dl, dy0 = (s.b.b - s.a.b) / dl;
     const ma = endOf(s, s.a, dx0, dy0), mb = endOf(s, s.b, -dx0, -dy0), r = s.r, T = s.t, O = outK.get(s.pd), { lo, hi, H } = s;
     // раунд: длинная кромка кончается за радиус до угла, дальше — скругление вертикального края и шар на углу
+    // caps — где резать чужие несобранные куски: торец толстой (вся толщина) или, если сосед не собрался вовсе, её скругление (r)
+    for (const [m, A] of [[ma, s.a], [mb, s.b]]) {
+      if (!(m.cap || (m.none && r > 0)) || Math.abs(m.mx * m.dx + m.my * m.dy) > 0.02) continue;
+      caps.push({ A, dx: m.dx, dy: m.dy, nx: s.nx, ny: s.ny, T, r: m.none ? r : 0, lo, hi });
+      if (r > 0) for (const h of [lo, hi]) { const S = [to3(A.a, A.b, h), to3(A.a + s.nx * (m.none ? r : T), A.b + s.ny * (m.none ? r : T), h)]; skipF.push(S); trim.push(S); }
+    }
     for (const m of [ma, mb]) if (m.cap && r > 0) { m.round = true; m.cx = m.dx * r; m.cy = m.dy * r; }
     // сечение кромки поперёк: [от контура внутрь, высота, длина по сечению, нормаль внутрь, нормаль по высоте]
     const sec = [], ST = r >= 1 ? 6 : 4;
@@ -417,6 +444,8 @@ function kromkaBuild(od) {
             O.xl.push(...wl(p, top).P, ...wl(q, top).P);
           }
         }
+        // оба ребра скруглены (0,8 с 2 мм): автоматические черты перегиба и дужки стыка внутри угла не рисуем, наружная линия — в xl
+        if (or > 0) skip.push({ P: to3(A.a, A.b, 0), E: to3(m.dx, m.dy, 0), D: to3(s.nx, s.ny, 0), k: m.mx * m.dx + m.my * m.dy, d: T + 0.02, e: r + 0.02 });
         if (r < 1) { const c = col[Math.floor(ST / 2)]; O.xl.push(...vt(c.d, c.ee, lo + c.w, c.n, 0, 0).P, ...vt(c.d, c.ee, hi - c.w, c.n, 0, 0).P); }
       } else if (m.round) {
         // поверхность угла: ряды по высоте (φ от низа до верха), в ряду — скругление края (θ) и прямой кусок до стыка с короткой;
@@ -485,11 +514,37 @@ function kromkaBuild(od) {
       for (const i of left) {
         const a = [pd.v[i], pd.v[i + 1], pd.v[i + 2]], e1 = [pd.v[i + 3] - a[0], pd.v[i + 4] - a[1], pd.v[i + 5] - a[2]], e2 = [pd.v[i + 6] - a[0], pd.v[i + 7] - a[1], pd.v[i + 8] - a[2]];
         const c = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]], l = Math.hypot(...c) || 1;
+        // кусок, не собранный в отрезок (паз навылет через торец), заходил в толщину соседней толстой кромки — клинышек на углу
+        let pl = [0, 1, 2].map(k => { const q = to2(pd.v, i + k * 3); q.u = pd.u[(i / 3 + k) * 2]; q.v = pd.u[(i / 3 + k) * 2 + 1]; return q; }), cut = false;
+        for (const z of caps) {
+          const D = q => (q.a - z.A.a) * z.nx + (q.b - z.A.b) * z.ny;
+          if (!pl.length || !pl.every(q => Math.abs((q.a - z.A.a) * z.dx + (q.b - z.A.b) * z.dy) < 0.06) || pl.some(q => D(q) < -0.1)) continue;
+          const half = [];   // полуплоскости, которые остаются: за толщиной соседа или внутри его скругления (хорды дуги, как в сечении)
+          if (!z.r) half.push(q => D(q) - z.T);
+          else {
+            const n = z.r >= 1 ? 6 : 4;
+            for (let k = 0; k < n; k++) {
+              const f0 = Math.PI / 2 * k / n, f1 = Math.PI / 2 * (k + 1) / n, d0 = z.r - z.r * Math.sin(f0), h0 = z.r - z.r * Math.cos(f0), d1 = z.r - z.r * Math.sin(f1), h1 = z.r - z.r * Math.cos(f1), ln = Math.hypot(d1 - d0, h1 - h0);
+              const sd = (d, h) => ((h1 - h0) * (d - d0) - (d1 - d0) * (h - h0)) / ln;
+              half.push(q => sd(D(q), q.h - z.lo), q => sd(D(q), z.hi - q.h));
+            }
+          }
+          for (const dp of half) {
+            if (!pl.some(q => dp(q) < -0.005)) continue;
+            const nx = []; cut = true;
+            for (let k = 0; k < pl.length; k++) {
+              const A = pl[k], B = pl[(k + 1) % pl.length], sa = dp(A), sb = dp(B); if (sa >= 0) nx.push(A);
+              if ((sa > 0 && sb < 0) || (sa < 0 && sb > 0)) { const t = sa / (sa - sb), X = {}; for (const f of ['a', 'b', 'h', 'u', 'v']) X[f] = A[f] + (B[f] - A[f]) * t; nx.push(X); }
+            }
+            pl = nx;
+          }
+        }
+        if (cut) { KR.cut = (KR.cut || 0) + 1; for (let k = 1; k + 1 < pl.length; k++) for (const q of [pl[0], pl[k], pl[k + 1]]) { O.v.push(...to3(q.a, q.b, q.h)); O.n.push(c[0] / l, c[1] / l, c[2] / l); O.u.push(q.u, q.v); } continue; }
         for (let k = 0; k < 3; k++) { O.v.push(pd.v[i + k * 3], pd.v[i + k * 3 + 1], pd.v[i + k * 3 + 2]); O.n.push(c[0] / l, c[1] / l, c[2] / l); O.u.push(pd.u[(i / 3 + k) * 2], pd.u[(i / 3 + k) * 2 + 1]); }
       }
       pd.v = O.v; pd.u = O.u; pd.n = O.n; pd.xl = O.xl; pd.skip = skip;
     } else {   // линии плиты — по её прежней форме: обрезка рвёт границы внутренних треугольников, они вылезали косыми чертами
-      const c = clipped.get(pd); pd.ev = pd.v; pd.v = c.v; pd.u = c.u; pd.skip = skipF;
+      const c = clipped.get(pd); pd.ev = pd.v; pd.v = c.v; pd.u = c.u; pd.skip = skipF; pd.trim = trim;
     }
   }
   KR.segs += good.length; KR.parts++;
@@ -509,7 +564,10 @@ function partEdges(g, deg, slivers, pd) {
   const skipOn = (i, S) => { const d = S[1].map((x, q) => x - S[0][q]), l = d[0] * d[0] + d[1] * d[1] + d[2] * d[2]; if (l < 1e-9) return false;
     const w = [pos[i] - S[0][0], pos[i + 1] - S[0][1], pos[i + 2] - S[0][2]], t = (w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / l;
     return t > -0.01 && t < 1.01 && Math.hypot(w[0] - d[0] * t, w[1] - d[1] * t, w[2] - d[2] * t) < 0.06; };
-  const skipped = (a, b) => pd && pd.skip && pd.skip.some(S => skipOn(a, S) && skipOn(b, S));
+  const skL = pd && pd.skip ? pd.skip.filter(S => !S.P) : [], skC = pd && pd.skip ? pd.skip.filter(S => S.P) : [];
+  const skipped = (a, b) => skL.some(S => skipOn(a, S) && skipOn(b, S));
+  // угол двух скруглённых кромок: точка в пределах толщины одной и радиуса от торца
+  const inC = (i, S) => { const w = [pos[i] - S.P[0], pos[i + 1] - S.P[1], pos[i + 2] - S.P[2]], q = V => w[0] * V[0] + w[1] * V[1] + w[2] * V[2], d = q(S.D), e = q(S.E) - d * S.k; return d > -0.02 && d < S.d && e > -0.02 && e < S.e; };
   const key = i => Math.round(pos[i] * 1e4) + ',' + Math.round(pos[i + 1] * 1e4) + ',' + Math.round(pos[i + 2] * 1e4);
   const E = new Map(), out = [], thin = [];
   const v = i => [pos[i], pos[i + 1], pos[i + 2]];
@@ -547,7 +605,18 @@ function partEdges(g, deg, slivers, pd) {
     // (19.11, трибуна 002_11: задняя стенка с вырезом под розетку — косые черты от выреза к углам, у черты 4 треугольника)
     if (draw && fs.length > 2 && fs.every(g => Math.abs(dot(g.tri.n, f.tri.n)) > 0.9995)) draw = false;
     if (draw && fs.length === 1 && skipped(f.a, f.b)) draw = false;
-    if (draw) out.push(pos[f.a], pos[f.a + 1], pos[f.a + 2], pos[f.b], pos[f.b + 1], pos[f.b + 2]);
+    if (draw && skC.length && skC.some(S => inC(f.a, S) && inC(f.b, S))) draw = false;
+    if (draw) {
+      let A = v(f.a), B = v(f.b);
+      // линия плиты под углом, который занимает толстая кромка, — короче на этот угол (S: угол → где кончается кромка)
+      if (pd && pd.trim) for (const S of pd.trim) for (const sw of [false, true]) {
+        const X = sw ? B : A, Y = sw ? A : B; if (Math.hypot(...sub(X, S[0])) > 0.1) continue;
+        const d = sub(Y, X), l = Math.hypot(...d), w = sub(S[1], X), t = dot(w, d) / l;
+        if (t < 0.01 || t > l || Math.hypot(...crs(w, d)) / l > 0.06) continue;
+        if (sw) B = S[1]; else A = S[1];
+      }
+      out.push(...A, ...B);
+    }
   }
   if (pd && pd.xl) out.push(...pd.xl);
   const eg = new THREE.BufferGeometry();
