@@ -1,7 +1,7 @@
 // Проигрыватель модели Базиса: один на все проекты. Данные — ./model.json рядом со страницей проекта.
 import * as THREE from 'three';
 
-const APP_DATE = '2026-12-22 15:26';   // ставит опубликовать_проигрыватель.ps1 при отправке
+const APP_DATE = '2026-12-22 18:18';   // ставит опубликовать_проигрыватель.ps1 при отправке
 const $ = id => document.getElementById(id);
 // телефон/планшет: палец вместо мыши — свои жесты, компактные кнопки, структура снизу
 const TOUCH = matchMedia('(pointer: coarse)').matches;
@@ -2506,6 +2506,63 @@ function isFramed(P, mids) {
     return col.length && col[0].y0 <= mids[0].y + 30 && reach >= mids[1].y - 30;
   });
 }
+// Контур пола (Алексей 22.12, 061_4: у стены слева от входа лицо смотрело наружу, а пол заходил за стены): линии пола сцепляются
+// концами в цепочку, комната — внутри неё. Лицо стены — по обходу контура, а не «к середине комнаты» (в комнате с выступом середина
+// бывает по другую сторону стены). Верим контуру, только если одна цепочка держит почти все линии, не пересекает себя и занимает
+// не меньше половины габарита; иначе null — стены и пол по-старому. gap — незамкнутое место (дверь или незамеренная сторона).
+function roomOutline(floor) {
+  const J = 30, D = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]), S = floor.map(s => [[s.A.x, s.A.z], [s.B.x, s.B.z]]);
+  const left = new Set(S.keys()), len = i => D(S[i][0], S[i][1]), all = S.reduce((q, _, i) => q + len(i), 0);
+  let best = null;
+  while (left.size) {
+    const i0 = [...left][0]; left.delete(i0);
+    const pts = S[i0].slice(), own = [[i0, 1]];
+    for (const front of [false, true]) for (;;) {
+      const e = front ? pts[0] : pts[pts.length - 1]; let b = null, bd = J;
+      for (const k of left) for (const w of [0, 1]) { const d = D(S[k][w], e); if (d < bd) { bd = d; b = [k, S[k][1 - w], w ? -1 : 1]; } }
+      if (!b) break; left.delete(b[0]);
+      if (front) { pts.unshift(b[1]); own.push([b[0], -b[2]]); } else { pts.push(b[1]); own.push([b[0], b[2]]); }
+    }
+    const L = own.reduce((q, o) => q + len(o[0]), 0); if (!best || L > best.L) best = { pts, own, L };
+  }
+  if (!best || best.L < all * 0.85 || best.pts.length < 4) return null;
+  const pts = best.pts, a = pts[0], b = pts[pts.length - 1], gap = D(a, b); if (gap < J) pts.pop();
+  const n = pts.length, cr = (o, p, q) => (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+  if (n < 3) return null;
+  for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+    if (!i && j === n - 1) continue;
+    const p = pts[i], q = pts[i + 1], r = pts[j], s = pts[(j + 1) % n];
+    if (cr(p, q, r) * cr(p, q, s) < 0 && cr(r, s, p) * cr(r, s, q) < 0) return null;
+  }
+  let ar = 0; for (let i = 0; i < n; i++) { const p = pts[i], q = pts[(i + 1) % n]; ar += (p[0] * q[1] - q[0] * p[1]) / 2; }
+  const xs = pts.map(p => p[0]), zs = pts.map(p => p[1]);
+  if (Math.abs(ar) < 0.5 * (Math.max(...xs) - Math.min(...xs)) * (Math.max(...zs) - Math.min(...zs))) return null;
+  const sg = Math.sign(ar), inn = new Map();   // отрезок пола → направление в комнату
+  for (const [i, w] of best.own) { const dx = (S[i][1][0] - S[i][0][0]) * w * sg, dz = (S[i][1][1] - S[i][0][1]) * w * sg; inn.set(floor[i], new THREE.Vector3(-dz, 0, dx).normalize()); }
+  return { pts, a, b, gap: gap < J ? 0 : gap, door: gap <= 1800 && gap * gap * 1.3 < Math.abs(ar), sg, inn };
+}
+// куски пола (выпуклые, [[x, z]]): комната внутри контура; дальше незамкнутого места — дверь: полоса в её ширину,
+// незамеренная сторона (шире 1,8 м или широкая против самой комнаты — замерена одна ниша, 059_2): всё, что за ней, как раньше
+function floorPieces(O, x0, x1, z0, z1) {
+  const res = THREE.ShapeUtils.triangulateShape(O.pts.map(p => new THREE.Vector2(p[0], p[1])), []).map(t => t.map(i => O.pts[i]));
+  if (O.gap) {
+    const u = [(O.b[0] - O.a[0]) / O.gap, (O.b[1] - O.a[1]) / O.gap], al = p => (p[0] - O.a[0]) * u[0] + (p[1] - O.a[1]) * u[1];
+    // замыкающий отрезок идёт b → a: комната от него по ту же сторону, что и от остальных
+    const inside = p => (-(p[0] - O.a[0]) * u[1] + (p[1] - O.a[1]) * u[0]) * -O.sg;
+    let q = clipLin([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], inside);
+    if (O.door) { q = clipLin(q, p => -al(p)); q = clipLin(q, p => al(p) - O.gap); }
+    if (q.length > 2) res.push(q);
+    // открытая сторона: за габаритом замера комната во всю ширину (059_2 — вдоль стеллажа оставался клин без пола)
+    if (!O.door) {
+      const nx = -u[1] * O.sg, nz = u[0] * O.sg, xs = O.pts.map(p => p[0]), zs = O.pts.map(p => p[1]);   // наружу из комнаты
+      const X = nx > 0 ? Math.max(...xs) : Math.min(...xs), Z = nz > 0 ? Math.max(...zs) : Math.min(...zs), sx = Math.sign(nx), sz = Math.sign(nz);
+      let r = clipLin([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], p => -inside(p));   // куски не должны перекрываться: пол полупрозрачный
+      if (Math.abs(nx) > 0.3) { const e = clipLin(r, p => (X - p[0]) * sx); if (e.length > 2) res.push(e); r = clipLin(r, p => (p[0] - X) * sx); }
+      if (Math.abs(nz) > 0.3) { const e = clipLin(r, p => (Z - p[1]) * sz); if (e.length > 2) res.push(e); }
+    }
+  }
+  return res;
+}
 function buildRoom() {
   // линии по слоям помещения: выгрузка с 21.11 называет их сама (rooml — видимые слои со снятыми галками «учитывать в…»,
   // у коллег слой помещения назван по-своему); старые страницы — по имени («Слой 0», «Слой 0_1»…)
@@ -2536,6 +2593,7 @@ function buildRoom() {
     const cen = new THREE.Vector3(); let wsum = 0;
     for (const s of floor) { const L = s.A.distanceTo(s.B); cen.addScaledVector(s.A.clone().add(s.B).multiplyScalar(0.5), L); wsum += L; }
     cen.divideScalar(wsum || 1);
+    const OUTL = roomOutline(floor); (ROOM.outl = ROOM.outl || []).push(OUTL ? Math.round(OUTL.gap) : null);
     const addQuad = (P0, P1, P2, P3, kind, inward) => {   // четырёхугольник, нормаль — к inward
       const n = P1.clone().sub(P0).cross(P3.clone().sub(P0)).normalize();
       let q = [P0, P1, P2, P3]; if (inward && n.dot(inward) < 0) q = [P0, P3, P2, P1];
@@ -2573,7 +2631,7 @@ function buildRoom() {
         if (Math.abs(P.d.dot(d)) < 0.995 || offOf(P, s.A) > 40 || offOf(P, s.B) > 40) continue;
         const u0 = s.A.clone().setY(0).sub(P.o).dot(P.d), u1 = s.B.clone().setY(0).sub(P.o).dot(P.d);
         const ym = (s.A.y + s.B.y) / 2;
-        P.lines.push({ u0: Math.min(u0, u1), u1: Math.max(u0, u1), y: ym, floor: floor.includes(s), kind: s.kind, low: s.kind === 'red' && Math.abs(ym - fy) < 80 });
+        P.lines.push({ u0: Math.min(u0, u1), u1: Math.max(u0, u1), y: ym, floor: floor.includes(s), inn: OUTL ? OUTL.inn.get(s) : undefined, kind: s.kind, low: s.kind === 'red' && Math.abs(ym - fy) < 80 });
       }
     }
     let cyAll = fy + 2500, gotTop = false;
@@ -2592,8 +2650,8 @@ function buildRoom() {
       if (softLayer) break;
       const us = [...new Set(P.lines.flatMap(l => [Math.round(l.u0), Math.round(l.u1)]))].sort((a, b) => a - b);
       const mid = P.o.clone().addScaledVector(P.d, ((us[0] || 0) + (us[us.length - 1] || 0)) / 2).setY(fy), nIn = cen.clone().setY(fy).sub(mid);
-      const perp = new THREE.Vector3(-P.d.z, 0, P.d.x), inward = perp.multiplyScalar(Math.sign(perp.dot(nIn)) || 1);
-      const tri = [];
+      const perp = new THREE.Vector3(-P.d.z, 0, P.d.x), sgCen = Math.sign(perp.dot(nIn)) || 1;
+      let inward = perp.clone().multiplyScalar(sgCen), tri = [];
       // скаты над куском стены ua…ub: высота ската вдоль стены — прямая y = a + b·u
       const roofsOver = (ua, ub) => roofs.filter(R => roofNear(R, P.o.clone().addScaledVector(P.d, (ua + ub) / 2)))
         .map(R => { const y = u => roofY(R, P.o.clone().addScaledVector(P.d, u)); const a = y(0); return { a, b: y(1) - a }; });
@@ -2623,7 +2681,7 @@ function buildRoom() {
         }
         // под скатом стена доходит до ската (обрежет quad), горизонтальные линии ниже — проёмы, если это рамка
         const rt = roofTop(ua, ub); if (rt !== null && (top === null || rt > top)) top = rt;
-        cells.push({ ua, ub, onFloor: cov.some(l => l.floor), onRed: cov.some(l => l.low), hs, top, rawTop, own: top !== null });
+        cells.push({ ua, ub, onFloor: cov.some(l => l.floor), onRed: cov.some(l => l.low), hs, top, rawTop, own: top !== null, sg: ((cov.find(l => l.inn) || {}).inn || null) });
       }
       cells.forEach((c, k) => {
         if (c.top !== null) return;
@@ -2632,8 +2690,16 @@ function buildRoom() {
       });
       // куски без своей линии потолка (высота взята у соседнего) — рисуются, но для «перевірки відкривання» не стена: контур пола
       // закрывает устье ниши, и «стена» вставала поперёк шкафа (061_3: ящики «впирались» на 33 мм)
+      // лицо куска — по контуру пола под ним; над дверью (пола нет) — как у соседнего куска; контура нет — к середине комнаты
+      for (const c of cells) c.sg = c.sg ? (Math.sign(perp.dot(c.sg)) || sgCen) : 0;
+      const sgKnown = cells.filter(c => c.sg);
+      for (const c of cells) if (!c.sg) { let b = null, bd = 1e9; for (const q of sgKnown) { const d = Math.max(q.ua - c.ub, c.ua - q.ub); if (d < bd) { bd = d; b = q; } } c.sg2 = b ? b.sg : sgCen; }
+      for (const c of cells) if (!c.sg) c.sg = c.sg2;
+      for (const side of [...new Set(cells.map(c => c.sg))]) {   // на одной прямой бывают стены лицом в разные стороны — отдельными поверхностями
+      inward = perp.clone().multiplyScalar(side); tri = []; P.wins = [];
       const weak = [];
       for (const c of cells) {
+        if (c.sg !== side) continue;
         if (c.top === null) continue;
         if (!c.own && c.ub - c.ua > 60) weak.push({ from: tri.length, ua: c.ua, ub: c.ub });
         else if (weak.length && weak[weak.length - 1].to === undefined) weak[weak.length - 1].to = tri.length;
@@ -2694,6 +2760,7 @@ function buildRoom() {
           rv([at(ue, 0, w.y0), at(ue, D, w.y0), at(ue, D, w.y1), at(ue, 0, w.y1)], P.d.clone().multiplyScalar(sgn));
         }
       }
+      }
     }
     for (const s of floor) { pb.expandByPoint(s.A); pb.expandByPoint(s.B); }
     // пол — прямоугольник на всю комнату; у краёв, где стены нет, плавно тает (Алексей 30.10: «видно, что пол есть и где
@@ -2736,8 +2803,20 @@ function buildRoom() {
       const alpha = (x, z) => 0.36 * (open.x0 ? sm((x - x0) / fe.x0) : 1) * (open.x1 ? sm((x1 - x) / fe.x1) : 1) * (open.z0 ? sm((z - z0) / fe.z0) : 1) * (open.z1 ? sm((z1 - z) / fe.z1) : 1);
       const P = (i, j) => [x0 + W * i / N, z0 + D * j / N];
       const c3 = new THREE.Color(0xb9c0c8);
+      const pieces = OUTL ? floorPieces(OUTL, x0, x1, z0, z1) : null;   // пол — только там, где он есть (22.12)
       for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
         const q = [P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1)];
+        if (pieces) {
+          for (const pc of pieces) {
+            let r = pc; const [ax, az] = q[0], [bx, bz] = q[2];
+            r = clipLin(r, p => ax - p[0]); r = clipLin(r, p => p[0] - bx); r = clipLin(r, p => az - p[1]); r = clipLin(r, p => p[1] - bz);
+            if (r.length < 3) continue;
+            let s2 = 0; for (let k = 0; k < r.length; k++) { const a = r[k], b = r[(k + 1) % r.length]; s2 += a[0] * b[1] - b[0] * a[1]; }
+            if (Math.abs(s2) < 1) continue; if (s2 > 0) r = r.slice().reverse();                 // лицом вверх
+            for (let k = 1; k + 1 < r.length; k++) for (const p of [r[0], r[k], r[k + 1]]) { pos.push(p[0], fy, p[1]); col.push(c3.r, c3.g, c3.b, alpha(p[0], p[1])); }
+          }
+          continue;
+        }
         for (const k of [0, 2, 1, 0, 3, 2]) { pos.push(q[k][0], fy, q[k][1]); col.push(c3.r, c3.g, c3.b, alpha(q[k][0], q[k][1])); }   // лицом вверх
       }
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
@@ -5803,7 +5882,7 @@ window.__hod = { run: () => { hodRun(); return HOD.stat; }, list: () => HOD.list
   card: i => { selectPart(i, -1); return $('card').innerText; },
   tileQ: () => ROOM.surfs.filter(s => s.kind === 'tile').map(s => { const p = s.m.geometry.attributes.position; const o = []; for (let k = 0; k < p.count; k++) o.push([p.getX(k), p.getY(k), p.getZ(k)].map(Math.round).join(' ')); return [...new Set(o)]; }),
   skew: () => ROOM.skewList || [],
-  room: () => ({ tiles: ROOM.surfs.filter(s => s.kind === 'tile').length, glass: ROOM.surfs.filter(s => s.kind === 'glass').length, skew: ROOM.skewQuads || 0 }),
+  room: () => ({ outl: ROOM.outl || [], tiles: ROOM.surfs.filter(s => s.kind === 'tile').length, glass: ROOM.surfs.filter(s => s.kind === 'glass').length, skew: ROOM.skewQuads || 0 }),
   why: k => { const x = HOD.list[k]; if (!x) return null; const L = []; for (const id of parts[x.a.main].chainA) { const n = animNode[id]; L.push({ id, nm: M.names[id], a: n.a, c: n.c, ang: Math.round(n.ang * 57.3), d: n.d, inU: x.a.ids.has(id) }); }
     const ms = hodSolid(x.a.main); let pr = null;
     if (x.b) for (let a = 0; a < x.a.sol.length && !pr; a++) for (let b = 0; b < x.b.sol.length; b++) if (hodObbHit(x.a.obb[x.ka][a], x.b.obb[x.kb][b])) { pr = { A: parts[x.a.sol[a].i].n + '/' + parts[x.a.sol[a].i].kind, Abox: [x.a.sol[a].min, x.a.sol[a].max], B: parts[x.b.sol[b].i].n + '/' + parts[x.b.sol[b].i].kind, Bbox: [x.b.sol[b].min, x.b.sol[b].max], ka: x.ka, kb: x.kb }; break; }
