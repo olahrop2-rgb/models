@@ -1,7 +1,7 @@
 // Проигрыватель модели Базиса: один на все проекты. Данные — ./model.json рядом со страницей проекта.
 import * as THREE from 'three';
 
-const APP_DATE = '2026-12-22 15:22';   // ставит опубликовать_проигрыватель.ps1 при отправке
+const APP_DATE = '2026-12-22 15:26';   // ставит опубликовать_проигрыватель.ps1 при отправке
 const $ = id => document.getElementById(id);
 // телефон/планшет: палец вместо мыши — свои жесты, компактные кнопки, структура снизу
 const TOUCH = matchMedia('(pointer: coarse)').matches;
@@ -5330,7 +5330,46 @@ function hodTriHit(A, tris, tb) {
   }
   return false;
 }
-function hodHit(A, f) { return f.tris ? hodTriHit(A, f.tris, f.tbox) : hodObbHit(A, f.obb); }
+// подвижная панель с вырезом — несколько коробок по её форме (061_8: задняя стенка ящика срезана уступом под стойку, а целая
+// коробка «цепляла»). Без выреза (лицо занимает почти всю коробку) или форма не читается — остаётся одной коробкой
+function hodSplit(s) {
+  if (parts[s.i].kind !== 'p' || !s.B.equals(new THREE.Matrix4())) return [s];
+  const lo = s.min.toArray(), hi = s.max.toArray(), d = lo.map((x, k) => hi[k] - x), n = d.indexOf(Math.min(...d)), [a, b] = [0, 1, 2].filter(k => k !== n);
+  const T = hodTris(s); let face = null, area = 0;
+  let nMax = -1e9; for (let k = n; k < T.length; k += 3) nMax = Math.max(nMax, T[k]);
+  face = [];
+  for (let k = 0; k < T.length; k += 9) {
+    if (Math.abs(T[k + n] - nMax) > 0.5 || Math.abs(T[k + 3 + n] - nMax) > 0.5 || Math.abs(T[k + 6 + n] - nMax) > 0.5) continue;
+    const t = [T[k + a], T[k + b], T[k + 3 + a], T[k + 3 + b], T[k + 6 + a], T[k + 6 + b]];
+    area += Math.abs((t[2] - t[0]) * (t[5] - t[1]) - (t[4] - t[0]) * (t[3] - t[1])) / 2; face.push(t);
+  }
+  const full = d[a] * d[b]; if (!face.length || area < 0.1 * full || area > 0.97 * full) return [s];
+  const cuts = (ax, off) => {                                   // границы клеток — по вершинам контура; их очень много (дуга) — ровной сеткой
+    const c = [...new Set(face.flatMap(t => [t[off], t[off + 2], t[off + 4]]).map(x => Math.round(x * 2) / 2))].filter(x => x > lo[ax] + 2 && x < hi[ax] - 2).sort((x, y) => x - y);
+    const r = [lo[ax]]; for (const x of c) if (x - r[r.length - 1] > 2) r.push(x); r.push(hi[ax]);
+    return r.length <= 40 ? r : Array.from({ length: 41 }, (_, k) => lo[ax] + d[ax] * k / 40);
+  };
+  const A = cuts(a, 0), B = cuts(b, 1);
+  const inside = (x, y) => face.some(t => { const f = (i, j) => (t[j] - t[i]) * (y - t[i + 1]) - (t[j + 1] - t[i + 1]) * (x - t[i]), p = f(0, 2), q = f(2, 4), r = f(4, 0); return (p >= 0 && q >= 0 && r >= 0) || (p <= 0 && q <= 0 && r <= 0); });
+  const out = []; let open = new Map();
+  for (let j = 0; j + 1 < B.length; j++) {
+    const runs = []; let st = -1;
+    for (let i = 0; i + 1 < A.length; i++) { const on = inside((A[i] + A[i + 1]) / 2, (B[j] + B[j + 1]) / 2); if (on && st < 0) st = i; if (st >= 0 && (!on || i + 2 === A.length)) { runs.push([st, on ? i + 1 : i]); st = -1; } }
+    const next = new Map();
+    for (const [p, q] of runs) { const key = p + '_' + q, o = open.get(key); if (o) { o.b1 = B[j + 1]; next.set(key, o); } else { const c = { a0: A[p], a1: A[q], b0: B[j], b1: B[j + 1] }; out.push(c); next.set(key, c); } }
+    open = next;
+  }
+  if (!out.length) return [s];
+  return out.map(c => { const r = { i: s.i, B: s.B, min: s.min.clone(), max: s.max.clone(), tris: null };
+    r.min.setComponent(a, c.a0); r.max.setComponent(a, c.a1); r.min.setComponent(b, c.b0); r.max.setComponent(b, c.b1); return r; });
+}
+// неподвижная панель — сперва коробкой (быстро), попал — по настоящей форме: ящик проходит под вырезом стойки (061_8, Т-образная)
+function hodHit(A, f) {
+  if (f.tris) return hodTriHit(A, f.tris, f.tbox);
+  if (!hodObbHit(A, f.obb)) return false;
+  if (!f.ptris) { f.ptris = hodTris(f); f.pbox = new THREE.Box3(); const v = V3(); for (let k = 0; k < f.ptris.length; k += 3) f.pbox.expandByPoint(v.set(f.ptris[k], f.ptris[k + 1], f.ptris[k + 2])); }
+  return hodTriHit(A, f.ptris, f.pbox);
+}
 // подвижные «системы» — как по щелчку: фасад с петлями, ящик с направляющими (scopeIds); пересекающиеся — одна
 function hodUnits() {
   const groups = [];
@@ -5435,7 +5474,7 @@ function hodTrimHinge(s, a, c, k) {
   return true;
 }
 function hodRun() {
-  const t0 = performance.now(), st = { units: 0, fixed: 0, touch0: 0, noPanel: 0, pairs: 0, own: 0, inner: 0, trim: 0, hingeSkip: 0, coplanar: 0, sameCab: 0, innerY: 0 };
+  const t0 = performance.now(), st = { units: 0, fixed: 0, touch0: 0, noPanel: 0, pairs: 0, own: 0, inner: 0, trim: 0, hingeSkip: 0, coplanar: 0, sameCab: 0, innerY: 0, cut: 0 };
   const U = hodUnits().filter(u => {
     const pan = u.mem.filter(i => parts[i].kind === 'p');
     if (!pan.length) { st.noPanel++; return false; }
@@ -5471,6 +5510,10 @@ function hodRun() {
           });
         }
       } }
+    // после полосы у петель: куски подрезаются той же границей, что и целая деталь
+    u.sol = u.sol.flatMap(s => { const w = hodSolid(s.i), q = hodSplit(w);
+      if (q.length < 2) return [s];
+      st.cut++; return q.map(c => { c.min.max(s.min); c.max.min(s.max); return c; }).filter(c => c.max.x - c.min.x > 0.5 && c.max.y - c.min.y > 0.5 && c.max.z - c.min.z > 0.5); });
     for (let k = 0; k <= HOD_N; k++) {
       const t = k / HOD_N, row = u.sol.map(s => hodObb(s, hodPose(u, s.i, t)));
       for (const o of row) u.sweep.union(o.box);
