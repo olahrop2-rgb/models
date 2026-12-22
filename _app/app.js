@@ -1,7 +1,7 @@
 // Проигрыватель модели Базиса: один на все проекты. Данные — ./model.json рядом со страницей проекта.
 import * as THREE from 'three';
 
-const APP_DATE = '2026-12-21 21:34';   // ставит опубликовать_проигрыватель.ps1 при отправке
+const APP_DATE = '2026-12-22 15:22';   // ставит опубликовать_проигрыватель.ps1 при отправке
 const $ = id => document.getElementById(id);
 // телефон/планшет: палец вместо мыши — свои жесты, компактные кнопки, структура снизу
 const TOUCH = matchMedia('(pointer: coarse)').matches;
@@ -2623,15 +2623,21 @@ function buildRoom() {
         }
         // под скатом стена доходит до ската (обрежет quad), горизонтальные линии ниже — проёмы, если это рамка
         const rt = roofTop(ua, ub); if (rt !== null && (top === null || rt > top)) top = rt;
-        cells.push({ ua, ub, onFloor: cov.some(l => l.floor), onRed: cov.some(l => l.low), hs, top, rawTop });
+        cells.push({ ua, ub, onFloor: cov.some(l => l.floor), onRed: cov.some(l => l.low), hs, top, rawTop, own: top !== null });
       }
       cells.forEach((c, k) => {
         if (c.top !== null) return;
         const L = cells.slice(0, k).reverse().find(x => x.top !== null), R = cells.slice(k + 1).find(x => x.top !== null);
         c.top = Math.max(L ? L.top : -1e9, R ? R.top : -1e9); if (c.top < -1e8) c.top = null;
       });
+      // куски без своей линии потолка (высота взята у соседнего) — рисуются, но для «перевірки відкривання» не стена: контур пола
+      // закрывает устье ниши, и «стена» вставала поперёк шкафа (061_3: ящики «впирались» на 33 мм)
+      const weak = [];
       for (const c of cells) {
         if (c.top === null) continue;
+        if (!c.own && c.ub - c.ua > 60) weak.push({ from: tri.length, ua: c.ua, ub: c.ub });
+        else if (weak.length && weak[weak.length - 1].to === undefined) weak[weak.length - 1].to = tri.length;
+        if (weak.length > 1 && weak[weak.length - 2].to === undefined) weak[weak.length - 2].to = tri.length;
         // проёмы — только по чёрным линиям: красная коробочка коммуникаций под окном (030_6, 72…116 мм) давала «проём» вместо окна
         const { ua, ub } = c; let top = c.top, mids = c.hs.filter(l => l.y < top - 5 && l.kind === 'black');
         const midsRaw = c.rawTop === null ? mids : c.hs.filter(l => l.y < c.rawTop - 5 && l.kind === 'black');
@@ -2654,7 +2660,7 @@ function buildRoom() {
       if (!tri.length) continue;
       const g = new THREE.BufferGeometry().setFromPoints(tri); g.computeVertexNormals();
       const m = new THREE.Mesh(g, ROOM_MAT.wall); m.renderOrder = -1; grp.add(m);
-      ROOM.surfs.push({ m, kind: 'wall', n: inward.clone().normalize(), p: P.o.clone().setY(fy), g: grp });
+      ROOM.surfs.push({ m, kind: 'wall', n: inward.clone().normalize(), p: P.o.clone().setY(fy), g: grp, weak });
       // откосы окна (Алексей 30.10: «откосы тоже создают свою плоскость»): глубина — по линиям ниши поперёк стены, начатым у
       // стены в пределах проёма (030_6: 195 мм до окна); низ, верх и бок, у которого есть такая линия (окно в угол — без бока)
       const wins = [];
@@ -5240,6 +5246,9 @@ const HOD = { on: false, ran: false, list: [], cur: -1, all: true, prev: 1, unit
 const HOD_N = 36, HOD_TOL = 1, HOD_AJAR_DEG = 15, HOD_AJAR_MM = 60;
 const HOD_A = new THREE.MeshBasicMaterial({ color: 0xd61f1f, side: THREE.DoubleSide, depthTest: false, depthWrite: false, transparent: true, opacity: 0.9 });
 const HOD_B = new THREE.MeshBasicMaterial({ color: 0xff8a00, side: THREE.DoubleSide, depthTest: false, depthWrite: false, transparent: true, opacity: 0.9 });
+// стена, до которой достаёт дверь: полупрозрачная, чтобы за ней и перед ней было видно мебель
+const HOD_W = new THREE.MeshBasicMaterial({ color: 0xff8a00, side: THREE.DoubleSide, depthWrite: false, transparent: true, opacity: 0.4 });
+const HOD_WALL = { wall: 'стіну', tile: 'плитку', glass: 'скло' };
 // коробка детали в её собственных осях: панель — по своим точкам (они уже в осях модели), фурнитура — в осях формы + её матрица
 function hodSolid(i) {
   const p = parts[i], B = new THREE.Matrix4(), bx = new THREE.Box3();
@@ -5523,6 +5532,41 @@ function hodRun() {
         text: hodLabel(u) + hodV(u, ' відчиняється', ' відчиняються') + ' лише до ' + hodFmtT(u, tf) + ' з ' + hodFmt(u, HOD_N) + ': далі' + hodV(u, ' впирається', ' впираються') + ' в ' + hodPartLabel(hit.f.i) + '.' });
     }
   }
+  // (1б) против стен помещения (Алексей 22.12, санузел 061_7): всегда предупреждение (оранжевое), не красное — ограничитель на петлю
+  // ставится не всегда, решает конструктор. Стена — поверхность, как нарисована; чего касается закрытым — в счёт подвала
+  st.wallTouch = 0; st.wallWeak = 0; st.wallIn = 0;
+  const WL = ROOM.surfs.filter(s => HOD_WALL[s.kind]).map(s => {
+    const pos = s.m.geometry.attributes.position, tris = [], tbox = new THREE.Box3(), v = V3(), weak = (s.weak || []).filter(w => w.to !== w.from);
+    st.wallWeak += weak.length;
+    for (let k = 0; k < pos.count; k++) {
+      if (weak.some(w => k >= w.from && (w.to === undefined || k < w.to))) continue;
+      v.fromBufferAttribute(pos, k); tris.push(v.x, v.y, v.z); tbox.expandByPoint(v);
+    }
+    return { s, tris: new Float32Array(tris), tbox };
+  }).filter(f => f.tris.length);
+  st.walls = WL.length;
+  for (const u of U) {
+    const pairs = [];
+    for (const f of WL) {
+      if (!f.tbox.intersectsBox(u.sweep)) continue;
+      u.sol.forEach((s, m) => { if (hodHit(u.obb[0][m], f)) st.wallTouch++; else pairs.push([m, f]); });
+    }
+    const first = () => { for (let k = 1; k <= HOD_N; k++) for (const [m, f] of pairs) if (hodHit(u.obb[k][m], f)) return { k, f, m }; return null; };
+    let hit = first();
+    // фасад стоит в самой плоскости стены (шкаф в толще стены, проём в замере не вырезан — 050_10): «упирается» с первых
+    // градусов в то, из чего выходит. Не препятствие, но и не молча — в счёт подвала
+    { const ms = hodSolid(u.main), d = ms.max.clone().sub(ms.min), a = [d.x, d.y, d.z], j = a.indexOf(Math.min(...a));
+      const nf = V3().setComponent(j, 1).transformDirection(ms.B);
+      while (hit && hodAjar(u, hit.k) && Math.abs(nf.dot(hit.f.s.n)) > 0.9) {   // эту стену — в счёт, остальные проверить дальше
+        const w = hit.f; st.wallIn++;
+        for (let q = pairs.length - 1; q >= 0; q--) if (pairs[q][1] === w) pairs.splice(q, 1);
+        hit = first();
+      } }
+    if (!hit) continue;
+    const tf = hodRefine(u, hit.k, row => pairs.some(([m, f]) => hodHit(row[m], f)));
+    out.push({ red: false, wall: hit.f.s, a: u, ka: hit.k, who: u.sol[hit.m].i,
+      text: hodLabel(u) + hodV(u, ' відчиняється', ' відчиняються') + ' лише до ' + hodFmtT(u, tf) + ' з ' + hodFmt(u, HOD_N) + ': далі' + hodV(u, ' впирається', ' впираються') + ' в ' + HOD_WALL[hit.f.s.kind] + '.' });
+  }
   // (2) против другого движущегося: все пары положений
   for (let x = 0; x < U.length; x++) for (let y = x + 1; y < U.length; y++) {
     const A = U[x], B = U[y];
@@ -5604,14 +5648,14 @@ function hodRun() {
   const sameCab = x => x.b && x.a.ownName && x.a.ownName === x.b.ownName && x.a.own.size === x.b.own.size;
   for (const x of out) {
     if (!x.red && sameCab(x)) { st.sameCab++; continue; }
-    if (!x.red && (x.a.inner || (x.b && x.b.inner))) { st.innerY++; continue; }
-    if (x.red) { fin.push(x); continue; }
+    if (!x.red && !x.wall && (x.a.inner || (x.b && x.b.inner))) { st.innerY++; continue; }
+    if (x.red || x.wall) { fin.push(x); continue; }
     const key = [x.a.ownName || x.a.main, x.b ? x.b.ownName || x.b.main : 'f' + x.fix].sort().join('|');
     if (grp.has(key)) { grp.get(key).more++; continue; }
     x.more = 0; grp.set(key, x); fin.push(x);
   }
   for (const x of fin) if (x.more) x.text += ' (і ще ' + x.more + ' так само між цими шафами)';
-  fin.sort((p, q) => (q.red - p.red));
+  fin.sort((p, q) => (q.red - p.red) || (!!q.wall - !!p.wall));   // красные, за ними — стены, потом тесные углы
   HOD.units = U; HOD.list = fin; HOD.ran = true;
   HOD.stat = Object.assign(st, { ms: Math.round(performance.now() - t0) });
   return out;
@@ -5621,10 +5665,12 @@ function hodLook(item) {
     p.hodOn = false; p.noteOn = false;
     for (const x of p.meshes) if (x.userData.noteMat) { x.material = x.userData.noteMat; delete x.userData.noteMat; x.renderOrder = 0; }
   }
+  if (HOD.wallM) { HOD.wallM.m.material = HOD.wallM.mat; HOD.wallM = null; }
   if (!item) return;
   const put = (i, mt) => { const p = parts[i]; p.hodOn = p.noteOn = true; for (const x of p.meshes) { if (!x.userData.noteMat) x.userData.noteMat = x.material; x.material = mt; x.renderOrder = 21; } };
-  for (const i of item.a.mem) if (parts[i].kind === 'p') put(i, HOD_A);
-  if (item.b) { for (const i of item.b.mem) if (parts[i].kind === 'p') put(i, HOD_B); }
+  for (const i of item.a.mem) if (parts[i].kind === 'p') put(i, item.wall ? HOD_B : HOD_A);
+  if (item.wall) { HOD.wallM = { m: item.wall.m, mat: item.wall.m.material }; item.wall.m.material = HOD_W; }
+  else if (item.b) { for (const i of item.b.mem) if (parts[i].kind === 'p') put(i, HOD_B); }
   else put(item.fix, HOD_B);
 }
 function hodAllIds() { const s = new Set(); for (const u of HOD.units) for (const id of u.ids) s.add(id); return s; }
@@ -5632,7 +5678,7 @@ function hodGo(k) {
   const it = HOD.list[k]; if (!it) return;
   HOD.cur = k;
   if (hideFac) { hideFac = false; setOn('bFac', false); applyVis(); }
-  const idx = it.a.mem.concat(it.b ? it.b.mem : [it.fix]);
+  const idx = it.a.mem.concat(it.b ? it.b.mem : it.wall ? [] : [it.fix]);
   if (idx.some(i => !effVisible(parts[i]))) showAll();
   const keep = new Set([...it.a.ids, ...(it.b ? it.b.ids : [])]);
   startAnim([...hodAllIds()].filter(id => !keep.has(id)), 0);
@@ -5644,7 +5690,7 @@ function hodGo(k) {
   for (const o of it.a.obb[it.ka]) b.union(o.box);
   if (it.b) for (const o of it.b.obb[it.kb]) b.union(o.box);
   const box = b.applyMatrix4(root.matrixWorld);
-  if (!it.b) box.union(new THREE.Box3().setFromObject(parts[it.fix].g));
+  if (!it.b && !it.wall) box.union(new THREE.Box3().setFromObject(parts[it.fix].g));
   const sz = box.getSize(V3()); box.expandByScalar(Math.max(200, Math.max(sz.x, sz.y, sz.z) * 0.25));
   fitBox(box);
   hodRender();
@@ -5672,7 +5718,7 @@ function hodRender() {
   const row = (n, j) => {
     const r = document.createElement('div'); r.className = 'nnr' + (j === k ? ' on' : '');
     r.innerHTML = '<i></i><div><p></p></div>';
-    r.children[0].textContent = j + 1; r.children[0].style.background = n.red ? '#d61f1f' : '#e0a800';
+    r.children[0].textContent = j + 1; r.children[0].style.background = n.red ? '#d61f1f' : n.wall ? '#ff8a00' : '#e0a800';
     r.querySelector('p').textContent = n.text;
     // телефон: выбрал строку — список сворачивается до неё одной, модель видна; дальше стрелками, список — кнопкой (Алексей 10.12)
     r.onclick = e => { e.stopPropagation(); if (TOUCH && HOD.all) HOD.all = false; hodGo(j); };
@@ -5688,7 +5734,7 @@ function hodRender() {
     '; смуга фасаду ' + HOD_HINGE + ' мм біля петель (справжня петля виносить фасад вперед) — у ' + s.trim + ' деталей, дрібне біля петель — ' + s.hingeSkip +
     '; сусідні двері в одному ряду між собою — ' + s.coplanar + ' пар; очевидне (у межах однієї шафи — ' + s.sameCab +
     ', з внутрішніми шухлядами — ' + s.innerY + ')' +
-    '. Техніка без анімації не відчиняється — її власні двері не перевіряються. Стіни не перевіряються.' : '';
+    '. Техніка без анімації не відчиняється — її власні двері не перевіряються. ' + (s.walls ? 'Поверхонь стін перевірено — ' + s.walls + ' (торкаються стіни вже закритими — ' + s.wallTouch + ', не рахуються)' + (s.wallIn ? '; фасад у площині самої стіни — ' + s.wallIn + ', не рахується' : '') + (s.wallWeak ? '; без лінії стелі над ними, як-от устя ніші, — ' + s.wallWeak + ', не перевірялися' : '') : 'Стін у цій моделі немає — не перевірялися') + '. Підлога і стеля не перевіряються.' : '';
   if (HOD.all || k < 0) all.appendChild(f);   // подвал со счётом — только при списке
   setOn('hnList', HOD.all);
   const b = $('hnote'), sf = safe();
@@ -5709,7 +5755,7 @@ function wireHod() {
   $('hnote').addEventListener('pointerdown', e => e.stopPropagation());
   addEventListener('resize', () => { if (HOD.on) hodRender(); });
 }
-window.__hod = { run: () => { hodRun(); return HOD.stat; }, list: () => HOD.list.map(x => (x.red ? 'RED ' : 'YLW ') + x.text), go: k => hodGo(k), on: v => hodSet(v),
+window.__hod = { run: () => { hodRun(); return HOD.stat; }, list: () => HOD.list.map(x => (x.red ? 'RED ' : x.wall ? 'WALL ' : 'YLW ') + x.text), go: k => hodGo(k), on: v => hodSet(v),
   units: () => HOD.units.map(u => ({ label: hodLabel(u), mem: u.mem.length, rot: u.rot, max: u.rot ? Math.round(u.deg[HOD_N]) : Math.round(u.mm[HOD_N]) })),
   card: i => { selectPart(i, -1); return $('card').innerText; },
   tileQ: () => ROOM.surfs.filter(s => s.kind === 'tile').map(s => { const p = s.m.geometry.attributes.position; const o = []; for (let k = 0; k < p.count; k++) o.push([p.getX(k), p.getY(k), p.getZ(k)].map(Math.round).join(' ')); return [...new Set(o)]; }),
@@ -5722,7 +5768,7 @@ window.__hod = { run: () => { hodRun(); return HOD.stat; }, list: () => HOD.list
       fix: x.fix !== undefined ? { n: parts[x.fix].n, box: hodSolid(x.fix) } : null }; },
   mats: () => { const seen = new Set(), out = []; parts.forEach((p, i) => { const od = M.objs[i]; if ((p.kind === 'p' || p.kind === 'b') && od.mn !== undefined && !seen.has(od.mn + '|' + od.pt)) { seen.add(od.mn + '|' + od.pt); out.push(i); } }); return out; },
   dbg: () => ({ units: HOD.units.map(u => ({ main: parts[u.main].n, own: u.ownName, h: parts[u.main].h.map(id => M.names[id] + (M.ntype && M.ntype[id] ? ':' + M.ntype[id] : '')), v: parts[u.main].v.map(id => M.names[id]) })),
-    fix: HOD.list.filter(x => !x.b).map(x => ({ n: parts[x.fix].n, h: parts[x.fix].h.map(id => M.names[id]), box: new THREE.Box3().setFromObject(parts[x.fix].g) })) }) };
+    fix: HOD.list.filter(x => !x.b && !x.wall).map(x => ({ n: parts[x.fix].n, h: parts[x.fix].h.map(id => M.names[id]), box: new THREE.Box3().setFromObject(parts[x.fix].g) })) }) };
 
 // ---------------- чертёж детали во весь экран (монтажники 30.10, ТЗ 4.3) ----------------
 // Карточка панели → «креслення»: деталь плашмя, сторона — та, что сейчас к смотрящему (кнопка — перевернуть). Контур и
