@@ -1,7 +1,7 @@
 // Проигрыватель модели Базиса: один на все проекты. Данные — ./model.json рядом со страницей проекта.
 import * as THREE from 'three';
 
-const APP_DATE = '2026-12-22 18:18';   // ставит опубликовать_проигрыватель.ps1 при отправке
+const APP_DATE = '2026-12-23 21:18';   // ставит опубликовать_проигрыватель.ps1 при отправке
 const $ = id => document.getElementById(id);
 // телефон/планшет: палец вместо мыши — свои жесты, компактные кнопки, структура снизу
 const TOUCH = matchMedia('(pointer: coarse)').matches;
@@ -341,6 +341,72 @@ function kromkaBuild(od) {
       segs.push({ pd, t: pd.bt, a: c[0], b: c[2], pa: [c[0], c[1]], pb: [c[2], c[3]], idx: ids }); KR.glued = (KR.glued || 0) + 1;
     }
   }
+  // паз перерезает край детали (дуга выреза в крышке над пазом под ДВП, 021_3): кусок кромки приходит ступенькой, в отрезок целиком
+  // не собирался и обводился чёрным по всем обрывкам. Кусок одной прямой делится по длине на участки постоянной высоты; каждый
+  // участок — отрезок. Участок не прямоугольный (паз посреди торца, косой край) — весь кусок остаётся как был
+  for (const s of segs.slice()) {                                          // «отрезки» из одного треугольника — тоже обрывки
+    const sp = P => [Math.min(...P.map(q => q.h)), Math.max(...P.map(q => q.h))];
+    if (s.pa.length && s.pb.length) { const a = sp(s.pa), b = sp(s.pb); if (a[1] - a[0] > 1 && Math.abs(a[0] - b[0]) < 0.3 && Math.abs(a[1] - b[1]) < 0.3) continue; }   // целый прямоугольник
+    segs.splice(segs.indexOf(s), 1); for (const i of s.idx) if (!rest.get(s.pd).includes(i)) rest.get(s.pd).push(i);
+  }
+  for (const [pd, left] of rest) {
+    const T3 = i => [0, 1, 2].map(k => { const q = to2(pd.v, i + k * 3); q.u = pd.u[(i / 3 + k) * 2]; q.v = pd.u[(i / 3 + k) * 2 + 1]; return q; });
+    for (const i0 of left.slice()) {
+      if (!left.includes(i0)) continue;
+      const P0 = T3(i0); let A = P0[0], B = P0[1]; for (const [x, y] of [[P0[0], P0[2]], [P0[1], P0[2]]]) if (Math.hypot(x.a - y.a, x.b - y.b) > Math.hypot(A.a - B.a, A.b - B.b)) { A = x; B = y; }
+      const L0 = Math.hypot(A.a - B.a, A.b - B.b); if (L0 < 0.3) continue;
+      // куски одной прямой, соединённые друг с другом; прямая — по самому длинному из них (у коротких направление сбито округлением до 0,1)
+      let ln = { A, B, L: L0 }, ids = [i0];
+      const onL = q => { const ex = (ln.B.a - ln.A.a) / ln.L, ey = (ln.B.b - ln.A.b) / ln.L; return Math.abs((q.a - ln.A.a) * ey - (q.b - ln.A.b) * ex) < 0.12; };
+      for (let grow = true; grow;) {
+        grow = false;
+        for (const i of left) {
+          if (ids.includes(i)) continue; const P = T3(i); if (!P.every(onL)) continue;
+          if (!ids.some(j => T3(j).filter(q => P.some(p => near(p, q, 0.06) && Math.abs(p.h - q.h) < 0.06)).length >= 1)) continue;
+          ids.push(i); grow = true;
+          for (const [x, y] of [[P[0], P[1]], [P[0], P[2]], [P[1], P[2]]]) { const l = Math.hypot(x.a - y.a, x.b - y.b); if (l > ln.L + 0.01) { const was = ln; ln = { A: x, B: y, L: l }; if (!ids.every(j => T3(j).every(onL))) ln = was; } }
+        }
+      }
+      const ex = (ln.B.a - ln.A.a) / ln.L, ey = (ln.B.b - ln.A.b) / ln.L, at = q => (q.a - ln.A.a) * ex + (q.b - ln.A.b) * ey;
+      const tri = ids.map(i => T3(i).map(q => Object.assign(q, { x: at(q) }))), xs = [];
+      for (const x of tri.flat().map(q => q.x).sort((p, q) => p - q)) if (!xs.length || x - xs[xs.length - 1] > 0.12) xs.push(x);
+      // высоты, закрытые кусками на разрезе x; null — с просветом
+      const cover = x => {
+        const I = [];
+        for (const P of tri) {
+          const hs = []; for (let k = 0; k < 3; k++) { const p = P[k], q = P[(k + 1) % 3]; if ((p.x - x) * (q.x - x) < 0) hs.push(p.h + (q.h - p.h) * (x - p.x) / (q.x - p.x)); }
+          if (hs.length === 2) I.push([Math.min(...hs), Math.max(...hs)]);
+        }
+        if (!I.length) return null; I.sort((p, q) => p[0] - q[0]); const R = [I[0][0], I[0][1]];
+        for (const w of I) { if (w[0] > R[1] + 0.3) return null; R[1] = Math.max(R[1], w[1]); }
+        return R;
+      };
+      const run = []; let ok = xs.length > 1;
+      for (let k = 0; ok && k + 1 < xs.length; k++) {
+        const w = xs[k + 1] - xs[k], C = [0.2, 0.5, 0.8].map(t => cover(xs[k] + w * t));
+        if (C.some(c => !c || c[1] - c[0] < 1.05 || Math.abs(c[0] - C[1][0]) > 0.3 || Math.abs(c[1] - C[1][1]) > 0.3)) { ok = false; break; }
+        const hN = h => tri.flat().reduce((m, q) => Math.abs(q.h - h) < Math.abs(m - h) ? q.h : m, 1e9), lo = hN(C[1][0]), hi = hN(C[1][1]), e = run[run.length - 1];
+        if (e && Math.abs(e.lo - lo) < 0.06 && Math.abs(e.hi - hi) < 0.06) e.x1 = xs[k + 1]; else run.push({ x0: xs[k], x1: xs[k + 1], lo, hi });
+      }
+      if (!ok) continue;
+      // координаты картинки в углу участка — по куску, который ближе всех к этой точке
+      const cn = (x, h) => {
+        let best = null;
+        for (const P of tri) {
+          const [p, q, w] = P, D = (q.x - p.x) * (w.h - p.h) - (w.x - p.x) * (q.h - p.h); if (Math.abs(D) < 0.01) continue;
+          const b = ((x - p.x) * (w.h - p.h) - (w.x - p.x) * (h - p.h)) / D, c = ((q.x - p.x) * (h - p.h) - (x - p.x) * (q.h - p.h)) / D, m = Math.min(b, c, 1 - b - c);
+          if (!best || m > best.m) best = { m, u: p.u + (q.u - p.u) * b + (w.u - p.u) * c, v: p.v + (q.v - p.v) * b + (w.v - p.v) * c };
+        }
+        const same = tri.flat().filter(q => Math.abs(q.x - x) < 0.13), o = same[0] || { a: ln.A.a + ex * x, b: ln.A.b + ey * x };
+        return best && { a: o.a, b: o.b, h, u: best.u, v: best.v };
+      };
+      const add = run.map(e => { const c = [cn(e.x0, e.lo), cn(e.x0, e.hi), cn(e.x1, e.lo), cn(e.x1, e.hi)]; return c.some(q => !q) ? null : { pd, t: pd.bt, a: c[0], b: c[2], pa: [c[0], c[1]], pb: [c[2], c[3]], idx: ids, grp: ids, Lw: xs[xs.length - 1] - xs[0] }; });
+      if (add.some(s => !s)) continue;
+      for (const s of add) { s.ga = add[0].a; s.gb = add[add.length - 1].b; }   // концы всего куска: край пласти под ним — одной линией
+      for (const i of ids) left.splice(left.indexOf(i), 1);
+      segs.push(...add); KR.steps = (KR.steps || 0) + 1;
+    }
+  }
   // пласти детали — для того, чтобы понять, с какой стороны отрезка материал, и обрезать плиту
   const flat = [];
   for (const pd of od.p) {
@@ -362,6 +428,8 @@ function kromkaBuild(od) {
     Object.assign(s, { L, lo, hi, H, ea, eb, nx: plus ? px : -px, ny: plus ? py : -py });
     good.push(s);
   }
+  // кусок, поделённый на участки, собирается весь или остаётся как был
+  for (const s of segs) if (s.grp && !good.includes(s)) for (const x of segs) if (x.grp === s.grp && good.includes(x)) good.splice(good.indexOf(x), 1);
   if (!good.length) return;
   // угол как в жизни (Алексей 21.12): первой катается тонкая кромка, толстая идёт последней и накрывает торец тонкой; при одной
   // толщине короткая сторона первой, длинная поверх (06.11) — её торец виден с короткой стороны, с тем же радиусом. Плавный переход (дуга контура) и внутренний угол — стык по биссектрисе.
@@ -371,8 +439,8 @@ function kromkaBuild(od) {
     const R = { mx: s.nx, my: s.ny, cx: 0, cy: 0, cap: false, wall: false, dx, dy };
     if (!o) { R.none = true; return R; }
     const c = s.nx * o.nx + s.ny * o.ny, q = dx * o.nx + dy * o.ny;
-    if (Math.abs(c) >= 0.9 || q <= 0.05) { if (c > -0.5) { R.mx = (s.nx + o.nx) / (1 + c); R.my = (s.ny + o.ny) / (1 + c); } return R; }
-    const dt = s.t - o.t, win = Math.abs(dt) > 0.01 ? dt > 0 : s.L > o.L + 0.01 || (Math.abs(s.L - o.L) <= 0.01 && good.indexOf(s) < good.indexOf(o));
+    if (Math.abs(c) >= 0.9 || q <= 0.05) { if (c > -0.5) { R.mx = (s.nx + o.nx) / (1 + c); R.my = (s.ny + o.ny) / (1 + c); } if (c >= 0.9) R.flow = o; return R; }
+    const sL = s.Lw || s.L, oL = o.Lw || o.L, dt = s.t - o.t, win = Math.abs(dt) > 0.01 ? dt > 0 : sL > oL + 0.01 || (Math.abs(sL - oL) <= 0.01 && good.indexOf(s) < good.indexOf(o));
     R.or = o.r;
     R.mx = s.nx - dx * c / q; R.my = s.ny - dy * c / q;
     if (win) R.cap = true; else { R.cx = dx * o.t / q; R.cy = dy * o.t / q; R.wall = s.r > o.r + 0.01; }
@@ -391,6 +459,12 @@ function kromkaBuild(od) {
       if (!(m.cap || (m.none && r > 0)) || Math.abs(m.mx * m.dx + m.my * m.dy) > 0.02) continue;
       caps.push({ A, dx: m.dx, dy: m.dy, nx: s.nx, ny: s.ny, T, r: m.none ? r : 0, lo, hi });
       if (r > 0) for (const h of [lo, hi]) { const S = [to3(A.a, A.b, h), to3(A.a + s.nx * (m.none ? r : T), A.b + s.ny * (m.none ? r : T), h)]; skipF.push(S); trim.push(S); }
+    }
+    // плавный переход на кромку другой высоты (край паза): черта — только на самой ступеньке, а не во всю высоту
+    for (const [m, A] of [[ma, s.a], [mb, s.b]]) {
+      const o = m.flow; if (!o || (Math.abs(o.lo - lo) < 0.05 && Math.abs(o.hi - hi) < 0.05)) continue;
+      skip.push([to3(A.a, A.b, Math.min(lo, o.lo)), to3(A.a, A.b, Math.max(hi, o.hi))]);
+      if (good.indexOf(s) < good.indexOf(o)) for (const [p, q] of [[lo, o.lo], [hi, o.hi]]) if (Math.abs(p - q) > 0.05) O.xl.push(...to3(A.a, A.b, p), ...to3(A.a, A.b, q));
     }
     for (const m of [ma, mb]) if (m.cap && r > 0) { m.round = true; m.cx = m.dx * r; m.cy = m.dy * r; }
     // сечение кромки поперёк: [от контура внутрь, высота, длина по сечению, нормаль внутрь, нормаль по высоте]
@@ -480,7 +554,7 @@ function kromkaBuild(od) {
     if (r > 0) for (const h of [lo + r, hi - r]) O.xl.push(...to3(s.a.a + ma.cx, s.a.b + ma.cy, h), ...to3(s.b.a + mb.cx, s.b.b + mb.cy, h));
     const a0 = ma.round ? { a: s.a.a, b: s.a.b } : { a: s.a.a + ma.cx, b: s.a.b + ma.cy }, b0 = mb.round ? { a: s.b.a, b: s.b.b } : { a: s.b.a + mb.cx, b: s.b.b + mb.cy };
     const ia = { a: a0.a + ma.mx * T, b: a0.b + ma.my * T }, ib = { a: b0.a + mb.mx * T, b: b0.b + mb.my * T };
-    for (const h of [lo, hi]) { skip.push([to3(ia.a, ia.b, h), to3(ib.a, ib.b, h)]); skipF.push([to3(s.a.a, s.a.b, h), to3(s.b.a, s.b.b, h)]); }
+    for (const h of [lo, hi]) { skip.push([to3(ia.a, ia.b, h), to3(ib.a, ib.b, h)]); skipF.push([to3(s.a.a, s.a.b, h), to3(s.b.a, s.b.b, h)]); if (s.ga) skipF.push([to3(s.ga.a, s.ga.b, h), to3(s.gb.a, s.gb.b, h)]); }
     let Q = [[a0.a, a0.b], [b0.a, b0.b], [ib.a, ib.b], [ia.a, ia.b]], ar = 0;
     for (let k = 0; k < 4; k++) { const A = Q[k], B = Q[(k + 1) % 4]; ar += A[0] * B[1] - B[0] * A[1]; }
     if (ar < 0) Q = Q.reverse();
