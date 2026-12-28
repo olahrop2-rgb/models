@@ -1,7 +1,7 @@
 // Проигрыватель модели Базиса: один на все проекты. Данные — ./model.json рядом со страницей проекта.
 import * as THREE from 'three';
 
-const APP_DATE = '2026-12-23 21:18';   // ставит опубликовать_проигрыватель.ps1 при отправке
+const APP_DATE = '2026-12-28 12:57';   // ставит опубликовать_проигрыватель.ps1 при отправке
 const $ = id => document.getElementById(id);
 // телефон/планшет: палец вместо мыши — свои жесты, компактные кнопки, структура снизу
 const TOUCH = matchMedia('(pointer: coarse)').matches;
@@ -116,7 +116,7 @@ const BTN_ICON = {
   bDims: ['dims', 'розміри: коротко — сховати/показати, довго — видалити всі'],
   bDraw: ['sheet', 'креслення: кадри для звіту'],
   bZv: ['zv', 'зауваження до деталей'],
-  bFind: ['find', 'знайти деталь за номером'],
+  bFind: ['find', 'знайти деталь: номер, розмір, матеріал'],
 };
 // Фурнитура, профили, линии — служебное, заказчику не показываем. Видно, когда проигрыватель открыт
 // у Алексея на компьютере (местный адрес) или в режиме сборки (хвост ссылки #сборка).
@@ -153,7 +153,9 @@ document.body.insertAdjacentHTML('beforeend', `
   <p>📏 рулетка: торкніться грані, потім паралельної їй — розмір між ними; потримайте палець — лупа</p>
   <p>📱 iPhone: «Поділитися» → «На екран „Додому“» — модель відкриватиметься на весь екран, без рядка браузера</p>
   <small>торкніться, щоб закрити</small></div>
-<div id="nfind"><div class="nfr"><input id="nq" type="search" inputmode="numeric" autocomplete="off" placeholder="номер деталі, напр. 225"><button id="nx" class="ic"></button></div><div id="nres"></div></div>
+<div id="nfind"><div class="nfr"><input id="nq" type="search" inputmode="numeric" autocomplete="off" placeholder="номер деталі, напр. 225"><button id="nx" class="ic"></button></div>
+  <div class="nfr nsz"><input id="na" type="text" inputmode="decimal" autocomplete="off" placeholder="ширина"><i>×</i><input id="nb" type="text" inputmode="decimal" autocomplete="off" placeholder="висота"><i>×</i><input id="nt" type="text" inputmode="decimal" autocomplete="off" placeholder="товщ."></div>
+  <div class="nfr nsz"><select id="nm"></select></div><div id="nres"></div></div>
 <div id="nnote"><div class="nnh"><button id="nnPrev" class="ic"></button><span id="nnK"></span><button id="nnNext" class="ic"></button><button id="nnList" class="ic"></button><button id="nnX" class="ic"></button></div><div id="nnCur"></div><div id="nnAll"></div></div><div id="nmarks"></div>
 <div id="zv"><div class="zvh"><b id="zvT"></b><button id="zvX" class="ic"></button></div><div id="zvOld"></div><div class="zvr"><button id="zvMic"></button><button id="zvEar"></button></div><textarea id="zvTxt" rows="3" maxlength="4000" placeholder="або напишіть текстом"></textarea><input id="zvWho" maxlength="80" autocomplete="name" placeholder="хто ви (ім’я)"><button id="zvOk">зберегти</button><small>зауваження побачить лише конструктор</small></div>
 <div id="hnote"><div class="nnh"><button id="hnPrev" class="ic"></button><span id="hnK"></span><button id="hnNext" class="ic"></button><button id="hnList" class="ic"></button><button id="hnX" class="ic"></button></div><div id="hnCur"></div><div id="hnAll"></div></div>
@@ -1510,7 +1512,7 @@ function paint() {
   parts.forEach((p, i) => {
     for (const m of p.meshes) {
       if (drawOn && m.userData.mat) { if (!m.userData.glass) m.material = on.has(i) ? DRAW_SEL : DRAW_MAT; continue; }
-      if (i === findHi || p.noteOn) continue;              // найденная поиском / с заметкой — свой сплошной цвет (findLook, noteLook)
+      if (isFound(i) || p.noteOn) continue;              // найденная поиском / с заметкой — свой сплошной цвет (findLook, noteLook)
       if (m.userData.led && LED.on) continue;              // горящая лента — своим светом
       m.material.emissive.setHex(on.has(i) ? 0x2b6cb0 : 0x000000);
       m.material.emissiveIntensity = on.has(i) ? 0.45 : 0;
@@ -3880,7 +3882,7 @@ addEventListener('resize', () => { rend.setSize(innerWidth, innerHeight); layout
 function mode(m) {
   if (drawOn) return;                                       // в кресленні материалы свои, показ не переключается
   curMode = m;
-  for (const p of parts) if (p !== parts[findHi] && !p.noteOn) for (const x of p.meshes) {
+  for (const p of parts) if (!isFound(p.i) && !p.noteOn) for (const x of p.meshes) {
     const mt = x.material, b = mt.userData.base || mt;   // стекло остаётся прозрачным и в обычном режиме
     // «линии»: детали не рисуются, но закрывают собой то, что за ними (для светлых скрытых линий);
     // чуть отодвинуты вглубь, чтобы рёбра на их же поверхности считались видимыми
@@ -3947,12 +3949,12 @@ function monoApply(on) {
 // Найденная поиском деталь (Алексей 30.10: «блеклая, непонятно где»): модель — полупрозрачно, деталь — сплошной оранжевой,
 // без света (свет у сцены яркий — светлая деталь и так почти белая, подкраска в ней тонула) и видна сквозь остальные.
 // Сняли выделение / выбрали другое — прежний вид и материалы возвращаются.
-let findHi = -1, findPrev = 1;
+let findHi = -1, findPrev = 1, findMore = [];   // findMore — остальные найденные по размеру, светятся вместе с findHi
+const isFound = i => i === findHi || findMore.includes(i);
 // «прозрачная» с непрозрачностью 1 — чтобы рисовалась последней, поверх полупрозрачных (иначе они её выбеливали)
 const FIND_MAT = new THREE.MeshBasicMaterial({ color: 0xff5a00, side: THREE.DoubleSide, depthTest: false, depthWrite: false, transparent: true, opacity: 1 });
 function findLook(on) {
-  const p = parts[findHi]; if (!p) return;
-  for (const x of p.meshes) {
+  for (const p of [findHi, ...findMore].map(i => parts[i]).filter(Boolean)) for (const x of p.meshes) {
     if (on) { if (!x.userData.findMat) x.userData.findMat = x.material; x.material = FIND_MAT; x.renderOrder = 20; }
     else if (x.userData.findMat) { x.material = x.userData.findMat; delete x.userData.findMat; x.renderOrder = 0; }
   }
@@ -3960,7 +3962,7 @@ function findLook(on) {
 }
 function findOff() {
   if (findHi < 0) return;
-  findLook(false); findHi = -1; mode(findPrev);
+  findLook(false); findHi = -1; findMore = []; mode(findPrev);
 }
 // Заметки конструктора (Алексей 30.11): поле «Заметки» детали / сборочной единицы / проекта из Базиса. Кнопка спрятана в
 // окошке «вигляд» (заказчик туда не полезет, монтажнику показать) — пункт есть, только если в выгрузке заметки есть.
@@ -4469,7 +4471,7 @@ function cutApply(i, r) {
     g.computeBoundingBox();
     const m = new THREE.Mesh(g, mt); m.userData.idx = i; p.g.add(m); p.meshes.push(m); picks.push(m);
     if (p.noteOn) { m.userData.noteMat = mt; m.material = NOTE_MAT; m.renderOrder = 19; }
-    else if (i === findHi) { m.userData.findMat = mt; m.material = FIND_MAT; m.renderOrder = 20; }
+    else if (isFound(i)) { m.userData.findMat = mt; m.material = FIND_MAT; m.renderOrder = 20; }
   }
   for (const m of old) m.geometry.dispose();
   pdHwMemo.delete(i); pdHwEdgeMemo.delete(i);
@@ -4955,7 +4957,7 @@ function goPart(i) {
   const p = parts[i];
   if (hideFac && p.isDoor) { hideFac = false; setOn('bFac', false); applyVis(); }
   if (!effVisible(p)) showAll();
-  if (findHi >= 0 && findHi !== i) findOff();
+  if (findHi >= 0 && (findHi !== i || findMore.length)) findOff();
   if (findHi < 0) findPrev = curMode;
   findHi = i;
   mode(2); findLook(true);
@@ -4965,18 +4967,88 @@ function goPart(i) {
   b.expandByScalar(Math.max(250, Math.max(sz.x, sz.y, sz.z) * 0.35));
   fitBox(b);
 }
+// ---------------- поиск по размеру и материалу (монтажники 050, 28.12) ----------------
+// Деталь без этикетки: намерил рулеткой одну или две стороны, порядок любой, допуск 3 мм. Сравниваются все три стороны детали.
+// Размер — по самой детали в её осях; метки крепежа на пласти не считаются (выступают за край на 1 мм). Фурнитура не ищется.
+const FIND_TOL = 3, FIND_TOL_T = 1; let findSz = null;   // толщина строже: 16 и 18 — разные плиты, 18 со шпоном = 18,4
+function partSizes() {
+  if (findSz) return findSz;
+  const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2], unit = v => { const l = Math.hypot(...v) || 1; return v.map(x => x / l); };
+  findSz = parts.map((p, i) => {
+    const od = M.objs[i]; if (!od || !(p.kind === 'p' || p.kind === 'b') || !p.meshes.length) return null;
+    p.g.updateMatrixWorld(true);
+    let G = p.meshes.filter(m => !m.userData.mark).map(m => m.geometry.attributes.position); if (!G.length) return null;
+    const n = od.nz ? unit(od.nz) : null; let U = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const ext = (pos, u) => { let lo = Infinity, hi = -Infinity; for (let k = 0; k < pos.count; k++) { const t = pos.getX(k) * u[0] + pos.getY(k) * u[1] + pos.getZ(k) * u[2]; if (t < lo) lo = t; if (t > hi) hi = t; } return [lo, hi]; };
+    if (n) {
+      const thick = G.filter(q => { const [lo, hi] = ext(q, n); return hi - lo > 0.2; }); if (thick.length) G = thick;   // плоские куски — тоже метки
+      if (Math.max(...n.map(Math.abs)) < 0.9999 || od.ax) {                      // косая деталь: ось — вдоль самого длинного ребра
+        let best = 0, dir = null;
+        for (const q of G) for (let k = 0; k + 2 < q.count; k += 3) for (const [s, t] of [[0, 1], [1, 2], [2, 0]]) {
+          const e = [q.getX(k + t) - q.getX(k + s), q.getY(k + t) - q.getY(k + s), q.getZ(k + t) - q.getZ(k + s)], l = Math.hypot(...e);
+          if (l < 1 || Math.abs(dot(e, n)) > 0.01 * l) continue;
+          const w = l + (Math.max(...e.map(Math.abs)) > 0.9999 * l ? 1e6 : 0); if (w > best) { best = w; dir = unit(e); }
+        }
+        if (dir) U = [dir, [n[1] * dir[2] - n[2] * dir[1], n[2] * dir[0] - n[0] * dir[2], n[0] * dir[1] - n[1] * dir[0]], n];
+      }
+    }
+    return U.map(u => { let lo = Infinity, hi = -Infinity; for (const q of G) { const r = ext(q, u); lo = Math.min(lo, r[0]); hi = Math.max(hi, r[1]); } return hi - lo; }).sort((x, y) => y - x);
+  });
+  return findSz;
+}
+const matName = i => { const od = M.objs[i]; return od && od.mn !== undefined && M.mnames ? matClean(M.mnames[od.mn]) : ''; };
+const matGroup = s => (/^[^\s\d]+/.exec(s.replace(/^\[[^\]]*\]\s*/, '')) || [''])[0].toLowerCase();
+// want — одна или две стороны; th — толщина (наименьшая сторона), 0 — любая; mat: '' — любой, 'g:шпон' — все с этим первым словом, 'm:имя' — один материал. Ближайшие по размеру — первыми
+function findBySize(want, mat, th) {
+  const S = partSizes(), out = [];
+  S.forEach((s, i) => {
+    if (!s) return;
+    if (mat) { const nm = matName(i); if (mat[0] === 'g' ? matGroup(nm) !== mat.slice(2) : nm !== mat.slice(2)) return; }
+    if (th && Math.abs(s[2] - th) > FIND_TOL_T + 0.05) return;
+    let err = 0;
+    if (want.length === 1) err = Math.min(...s.map(x => Math.abs(x - want[0])));
+    else if (want.length === 2) { err = Infinity; for (let x = 0; x < 3; x++) for (let y = 0; y < 3; y++) if (x !== y) err = Math.min(err, Math.max(Math.abs(s[x] - want[0]), Math.abs(s[y] - want[1]))); }
+    if (err <= FIND_TOL + 0.05) out.push([err, i]);
+  });
+  return out.sort((x, y) => x[0] - y[0] || x[1] - y[1]).map(x => x[1]);
+}
+// показать все найденные сразу: модель полупрозрачная, они оранжевые, вид — на все
+function showFound(hit) {
+  if (NOTE.on) noteSet(false);
+  if (selSet.length) clearSel();
+  findOff(); if (!hit.length) return;
+  if (hideFac && hit.some(i => parts[i].isDoor)) { hideFac = false; setOn('bFac', false); applyVis(); }
+  if (hit.some(i => !effVisible(parts[i]))) showAll();
+  findPrev = curMode; findHi = hit[0]; findMore = hit.slice(1);
+  mode(2); findLook(true);
+  const b = new THREE.Box3(); for (const i of hit) b.expandByObject(parts[i].g);
+  b.expandByScalar(600); fitBox(b);
+}
 function wireFind() {
-  const box = $('nfind'), q = $('nq'), res = $('nres'), x = $('nx'); let t = null;
+  const box = $('nfind'), q = $('nq'), na = $('na'), nb = $('nb'), nt = $('nt'), nm = $('nm'), res = $('nres'), x = $('nx'); let t = null;
   x.innerHTML = ICON.x; x.title = 'закрити пошук';
-  const close = () => { clearTimeout(t); box.classList.remove('show'); q.blur(); setOn('bFind', false); };
+  const close = () => { clearTimeout(t); box.classList.remove('show'); for (const e of [q, na, nb, nt, nm]) e.blur(); setOn('bFind', false); };
+  const mats = () => {
+    if (nm.options.length) return;
+    const cnt = {}, grp = {}; parts.forEach((p, i) => { if (p.kind !== 'p' && p.kind !== 'b') return; const s = matName(i); if (s) cnt[s] = (cnt[s] || 0) + 1; });
+    for (const s in cnt) { const g = matGroup(s); if (g) (grp[g] = grp[g] || []).push(s); }
+    const add = (v, s) => { const o = document.createElement('option'); o.value = v; o.textContent = s; nm.appendChild(o); };
+    add('', 'будь-який матеріал');
+    for (const g of Object.keys(grp).filter(g => grp[g].length > 1).sort()) add('g:' + g, g + ' — усі (' + grp[g].reduce((s, k) => s + cnt[k], 0) + ')');
+    for (const s of Object.keys(cnt).sort((c, d) => c.localeCompare(d, 'uk'))) add('m:' + s, s + ' (' + cnt[s] + ')');
+  };
+  const bySize = () => na.value.trim() || nb.value.trim() || nt.value.trim() || nm.value;
   $('bFind').onclick = e => {
     e.stopPropagation();
     if (box.classList.contains('show')) { close(); return; }
-    closePop(); placeFind(); box.classList.add('show'); setOn('bFind', true);
-    q.value = ''; res.replaceChildren(); q.focus();
+    closePop(); mats(); placeFind(); box.classList.add('show'); setOn('bFind', true);
+    q.value = '';
+    if (!bySize()) { res.replaceChildren(); q.focus(); }                     // поиск по размеру остаётся со списком — смотреть найденные по очереди
   };
   x.onclick = close;
   const msg = text => { const m = document.createElement('div'); m.className = 'nmsg'; m.textContent = text; res.appendChild(m); };
+  const row = (i, title, sub) => { const r = document.createElement('div'); r.className = 'nrow'; r.innerHTML = '<b></b><span></span>'; r.children[0].textContent = title; r.children[1].textContent = sub; r.onclick = e => { e.stopPropagation(); goPart(i); close(); }; res.appendChild(r); return r; };
+  const top = (p, k) => p.v.length ? M.names[p.v[Math.max(0, p.v.length - k)]] : '';
   const run = () => {
     const s = q.value.trim(); res.replaceChildren();
     if (!s) return;
@@ -4984,17 +5056,31 @@ function wireFind() {
     const hit = findByNum(s);
     if (!hit.length) { msg('деталі з номером ' + s + ' немає'); return; }
     if (hit.length === 1) { goPart(hit[0]); close(); return; }
-    for (const i of hit.slice(0, 40)) {
-      const p = parts[i], r = document.createElement('div'); r.className = 'nrow';
-      const top = p.v.length ? M.names[p.v[Math.max(0, p.v.length - 2)]] : '';   // изделие под общим «Модель»
-      r.innerHTML = '<b></b><span></span>'; r.children[0].textContent = '№ ' + p.d; r.children[1].textContent = (p.n || '(без назви)') + (top ? ' · ' + top : '');
-      r.onclick = e => { e.stopPropagation(); goPart(i); close(); };
-      res.appendChild(r);
-    }
+    for (const i of hit.slice(0, 40)) row(i, '№ ' + parts[i].d, (parts[i].n || '(без назви)') + (top(parts[i], 2) ? ' · ' + top(parts[i], 2) : ''));   // изделие под общим «Модель»
     if (hit.length > 40) msg('ще ' + (hit.length - 40) + ' — уточніть номер');
   };
-  q.addEventListener('input', () => { clearTimeout(t); res.replaceChildren(); t = setTimeout(run, 700); });
-  q.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { clearTimeout(t); run(); } else if (e.key === 'Escape') close(); });
+  const runSize = () => {
+    res.replaceChildren();
+    const raw = [na.value, nb.value].map(s => s.trim()).filter(Boolean), num = s => parseFloat(s.replace(',', '.')), want = raw.map(num), ts = nt.value.trim(), th = ts ? num(ts) : 0;
+    if (!raw.length && !ts && !nm.value) { findOff(); return; }
+    if (want.some(n => !(n > 0)) || (ts && !(th > 0))) { msg('розмір — число в міліметрах'); return; }
+    const hit = findBySize(want, nm.value, th); showFound(hit);
+    if (!hit.length) { msg('такої деталі в цій моделі немає (допуск ' + FIND_TOL + ' мм' + (th ? ', товщина ' + FIND_TOL_T + ' мм' : '') + ')'); return; }
+    msg('знайдено: ' + hit.length);
+    for (const i of hit.slice(0, 60)) {
+      const p = parts[i], w = p.v.map(k => M.names[k]).reverse().slice(1, 4).join(' · ');
+      const r = row(i, partSizes()[i].map(fmtN).join(' × ') + (p.d ? '  № ' + p.d : ''), (p.n || '(без назви)') + (w ? ' · ' + w : ''));
+      const m = document.createElement('span'); m.textContent = matName(i); r.appendChild(m);
+    }
+    if (hit.length > 60) msg('у списку перші 60, підсвічені всі ' + hit.length + ' — уточніть розмір');
+  };
+  q.addEventListener('input', () => { clearTimeout(t); na.value = nb.value = nt.value = ''; nm.value = ''; res.replaceChildren(); t = setTimeout(run, 700); });
+  for (const e of [na, nb, nt]) e.addEventListener('input', () => { clearTimeout(t); q.value = ''; res.replaceChildren(); t = setTimeout(runSize, 900); });
+  nm.addEventListener('change', () => { clearTimeout(t); q.value = ''; runSize(); });
+  for (const e of [q, na, nb, nt, nm]) e.addEventListener('keydown', ev => {
+    ev.stopPropagation();
+    if (ev.key === 'Enter' && e !== nm) { clearTimeout(t); if (e === q) run(); else { runSize(); e.blur(); } } else if (ev.key === 'Escape') close();
+  });
 }
 
 // ---------------- заметки конструктора (Алексей 30.11) ----------------
