@@ -1,7 +1,7 @@
 // Проигрыватель модели Базиса: один на все проекты. Данные — ./model.json рядом со страницей проекта.
 import * as THREE from 'three';
 
-const APP_DATE = '2026-12-28 12:57';   // ставит опубликовать_проигрыватель.ps1 при отправке
+const APP_DATE = '2026-12-29 20:26';   // ставит опубликовать_проигрыватель.ps1 при отправке
 const $ = id => document.getElementById(id);
 // телефон/планшет: палец вместо мыши — свои жесты, компактные кнопки, структура снизу
 const TOUCH = matchMedia('(pointer: coarse)').matches;
@@ -794,6 +794,7 @@ function build() {
 
   const ctr = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
   root.position.set(-ctr.x, -ctr.y, -ctr.z);
+  root.updateMatrixWorld(true); sceneBox.setFromObject(root);   // вместе с помещением: стены замера выходят за изделие
   rad = Math.max(size.x, size.y, size.z) || 1000;
   view.dist = rad * 1.8;
   document.title = M.title || 'Перегляд виробу';
@@ -1210,6 +1211,11 @@ function openTarget(id) {
 
 // ---------------- камера ----------------
 const view = { yaw: 0.7, pitch: 0.28, dist: 1000, target: new THREE.Vector3(), persp: true };
+// Глубина показа начиналась от самого глаза — издалека зазоры меньше миллиметра не различались, и деталь проблёскивала сквозь ту, что
+// перед ней (Алексей 29.12: держатели сквозь профиль Gola). Начинается на полпути до модели; NEAR_OUT — запас на то, что выходит
+// за закрытую модель к глазу (открытые двери, ящики, размеры): до метра наружу не срезается ни с какого расстояния
+const sceneBox = new THREE.Box3(), NEAR_OUT = 1000;
+function nearFor(pos, dist) { const d = sceneBox.isEmpty() ? 0 : sceneBox.distanceToPoint(pos); return Math.max(1, dist / 200, (d - NEAR_OUT) / 2); }
 function viewHeight() { return 2 * view.dist * Math.tan(THREE.MathUtils.degToRad(persp.fov / 2)); }
 function place() {
   const { yaw, pitch, dist, target } = view;
@@ -1223,7 +1229,7 @@ function place() {
   const asp = innerWidth / innerHeight;
   // центр вида — середина свободного места (без панели структуры и нижней строки кнопок)
   const fr = freeRect(), ox = -(fr.x0 + fr.x1 - innerWidth) / 2, oy = -(fr.y0 + fr.y1 - innerHeight) / 2;
-  persp.aspect = asp; persp.near = Math.max(1, dist / 1000); persp.far = dist + rad * 60;
+  persp.aspect = asp; persp.near = nearFor(pos, dist); persp.far = dist + rad * 60;
   persp.setViewOffset(innerWidth, innerHeight, ox, oy, innerWidth, innerHeight);
   const h = viewHeight();
   ortho.left = -h * asp / 2; ortho.right = h * asp / 2; ortho.top = h / 2; ortho.bottom = -h / 2;
